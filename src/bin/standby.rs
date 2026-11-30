@@ -1,8 +1,9 @@
 #![no_std]
 #![no_main]
 
+use ch32_hal::adc::{Adc, Pga, SampleTime, Temperature, VrefInt};
 use ch32_hal::bind_interrupts;
-use ch32_hal::gpio::{Input, Level, Output, Pull};
+use ch32_hal::gpio::{Level, Output};
 use ch32_hal::usart;
 
 use embassy_executor::Spawner;
@@ -39,14 +40,23 @@ async fn main(_spawner: Spawner) -> ! {
     let p = ch32_hal::init(config);
     let rtc_init = rtc::rtc_init().is_ok();
 
-    let mut uart_tx = p.PA9;
+    let uart_tx = p.PA9;
     let uart_rx = p.PA10;
     let led_pin = p.PA15;
+    let mut adc_pin = p.PA7;
 
     rtc::gpio_all_pulldown(false);
-    let _ = Input::new(uart_tx.reborrow(), Pull::Up);
+    // let _ = Input::new(uart_tx.reborrow(), Pull::Up);
 
     let mut led = Output::new(led_pin, Level::Low, Default::default());
+
+    if !woke_from_standby {
+        Timer::after_millis(500).await;
+        for _ in 0..10 {
+            led.toggle();
+            Timer::after_millis(50).await;
+        }
+    }
 
     let uart_config = usart::Config::default(); // 115200,N,8,1
     let (mut uart_tx, _uart_rx) = match usart::Uart::new(
@@ -65,17 +75,20 @@ async fn main(_spawner: Spawner) -> ! {
     };
 
     if !woke_from_standby {
-        Timer::after_millis(500).await;
-        for _ in 0..10 {
-            led.toggle();
-            Timer::after_millis(50).await;
-        }
-    }
-
-    if !woke_from_standby {
         // Clear BKP regs
         rtc::bkp_write_buf([0_u8; 20]);
     }
+
+    let mut adc = Adc::new(p.ADC1, Default::default());
+
+    const VREFINT: u32 = 1200;
+    const ADC_COUNT: u32 = 4095;
+
+    let vref = adc.convert(&mut VrefInt, SampleTime::CYCLES71_5, Pga::X1);
+    let vdda_mv = (ADC_COUNT * VREFINT) / vref as u32;
+    let vbat = adc.convert(&mut adc_pin, SampleTime::CYCLES71_5, Pga::X1);
+    let vbat_mv = (vbat as u32 * vdda_mv) / ADC_COUNT;
+    let temp = adc.convert(&mut Temperature, SampleTime::CYCLES71_5, Pga::X1);
 
     let uptime = rtc::uptime_ms();
     let counter = rtc::bkp_read(1);
@@ -90,9 +103,18 @@ async fn main(_spawner: Spawner) -> ! {
         uptime,
         counter
     );
+    uart_write!(
+        uart_tx,
+        " -> ADC: vref={} vdda={}mV vbat={}/{}mV temp={}\r\n",
+        vref,
+        vdda_mv,
+        vbat,
+        vbat_mv,
+        temp
+    );
 
     let mut bkp = rtc::bkp_read_buf();
-    uart_write!(uart_tx, "--> BKP: {:?}\r\n", bkp);
+    uart_write!(uart_tx, " -> BKP: {:?}\r\n", bkp);
 
     let c2 = counter.wrapping_add(1).wrapping_pow(2) as u32;
     bkp[2..6].copy_from_slice(&c2.to_le_bytes());
@@ -106,7 +128,7 @@ async fn main(_spawner: Spawner) -> ! {
         led.set_low();
 
         // Standby
-        rtc::standby_for_ms(5000, false, false);
+        rtc::standby_for_ms(10000, false, false);
     }
 }
 
