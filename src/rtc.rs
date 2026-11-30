@@ -12,16 +12,16 @@
 //! Usage:
 //!     const RCC_CFG: ch32_hal::rcc::Config = ch32_hal::rcc::Config::SYSCLK_FREQ_96MHZ_HSI;
 //!     let p = ch32_hal::init(ch32_hal::Config { rcc: RCC_CFG, ..Default::default() });
-//!     power::gpio_all_pulldown(false);       // before creating pin drivers
-//!     let reset = power::reset_cause();      // first thing in main
-//!     let from_standby = reset.cause == power::ResetCause::StandbyWake;
-//!     power::rtc_init().unwrap();
+//!     rtc::gpio_all_pulldown(false);       // before creating pin drivers
+//!     let reset = rtc::reset_cause();      // first thing in main
+//!     let from_standby = reset.cause == rtc::ResetCause::StandbyWake;
+//!     rtc::rtc_init().unwrap();
 //!     ...
-//!     match power::stop_for_ms(5_000, RCC_CFG).unwrap() {
-//!         power::Wake::Alarm => { /* timed out */ }
-//!         power::Wake::Other => { /* EXTI pin etc. */ }
+//!     match rtc::stop_for_ms(5_000, RCC_CFG).unwrap() {
+//!         rtc::Wake::Alarm => { /* timed out */ }
+//!         rtc::Wake::Other => { /* EXTI pin etc. */ }
 //!     }
-//!     power::standby_for_ms(5_000, false, true); // never returns; PA0 can wake
+//!     rtc::standby_for_ms(5_000, false, true); // never returns; PA0 can wake
 //!
 //! The SDI debug link drops whenever the chip is in STOP/STANDBY: use
 //! `try_println!` (plain `println!` blocks forever once wlink loses the link).
@@ -476,6 +476,34 @@ fn system_reset() -> ! {
 
 // ---------------------------------------------------------------- RTC helpers
 
+// Backup registers used by `uptime_ms` (leave 1..=8 for the application).
+const BKP_UPTIME_WRAPS: usize = 9; // number of 32-bit counter wraps
+const BKP_UPTIME_LAST_HI: usize = 10; // counter bits 31:16 at the previous call
+
+/// Time since the RTC was first started (first power-up / backup-domain
+/// reset), in milliseconds, including time spent in STOP and STANDBY and
+/// across NRST. Call after `rtc_init()`.
+///
+/// The 32-bit counter wraps every 2^32 ticks (~49.7 days at 1 kHz); wraps
+/// are counted in BKP_DATAR9/10, so call this at least once per wrap period
+/// (every STANDBY wake that logs it is plenty).
+///
+/// Accuracy is that of LSI (uncalibrated). It also undercounts by the time
+/// from each STANDBY-wake reset to `rtc_init()`: the reset turns LSI off, so
+/// the counter pauses until `rtc_init()` restarts it. Call `rtc_init()` as
+/// early as possible in `main`.
+pub fn uptime_ms() -> u64 {
+    let cnt = rtc_counter();
+    let hi = (cnt >> 16) as u16;
+    let mut wraps = bkp_read(BKP_UPTIME_WRAPS);
+    if hi < bkp_read(BKP_UPTIME_LAST_HI) {
+        wraps = wraps.wrapping_add(1);
+        bkp_write(BKP_UPTIME_WRAPS, wraps);
+    }
+    bkp_write(BKP_UPTIME_LAST_HI, hi);
+    (((wraps as u64) << 32) | cnt as u64) * 1000 / RTC_TICK_HZ as u64
+}
+
 /// Current RTC counter, read consistently across the two 16-bit halves.
 pub fn rtc_counter() -> u32 {
     let rtc = pac::RTC;
@@ -487,6 +515,15 @@ pub fn rtc_counter() -> u32 {
             return (h1 as u32) << 16 | l as u32;
         }
     }
+}
+
+/// Clear RTC counter
+pub fn clear_rtc_counter() -> Result<(), &'static str> {
+    rtc_configure(|| {
+        let rtc = pac::RTC;
+        rtc.cnth().write(|w| w.set_cnth(0));
+        rtc.cntl().write(|w| w.set_cntl(0));
+    })
 }
 
 fn set_alarm_in_ms(ms: u32) -> Result<(), &'static str> {

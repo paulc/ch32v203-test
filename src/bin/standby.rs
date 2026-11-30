@@ -8,9 +8,18 @@ use ch32_hal::usart;
 use embassy_executor::Spawner;
 use embassy_time::Timer;
 
-use v203::power;
+use v203::rtc;
 
 use ufmt::uwrite;
+
+macro_rules! uart_write {
+    ($tx:expr, $($arg:tt)*) => {{
+        let mut buf = heapless::String::<128>::new();
+        let _ = uwrite!(buf, $($arg)*);
+        let _ = $tx.write(buf.as_bytes()).await;
+        let _ = $tx.flush().await;
+    }};
+}
 
 bind_interrupts!(struct Irqs {
     USART1 => ch32_hal::usart::InterruptHandler<ch32_hal::peripherals::USART1>;
@@ -20,25 +29,22 @@ const RCC_CFG: ch32_hal::rcc::Config = ch32_hal::rcc::Config::SYSCLK_FREQ_96MHZ_
 
 #[embassy_executor::main(entry = "qingke_rt::entry")]
 async fn main(_spawner: Spawner) -> ! {
-    let reset = power::reset_cause(); // first thing, before init/await
-    let woke_from_standby = reset.cause == power::ResetCause::StandbyWake;
+    let reset = rtc::reset_cause(); // first thing, before init/await
+    let woke_from_standby = reset.cause == rtc::ResetCause::StandbyWake;
 
     let config = ch32_hal::Config {
         rcc: RCC_CFG,
         ..Default::default()
     };
     let p = ch32_hal::init(config);
+    let rtc_init = rtc::rtc_init().is_ok();
 
     let mut uart_tx = p.PA9;
     let uart_rx = p.PA10;
     let led_pin = p.PA15;
 
-    let mut buf = heapless::String::<256>::new();
-
-    power::gpio_all_pulldown(false);
+    rtc::gpio_all_pulldown(false);
     let _ = Input::new(uart_tx.reborrow(), Pull::Up);
-
-    Timer::after_millis(500).await;
 
     let mut led = Output::new(led_pin, Level::Low, Default::default());
 
@@ -59,52 +65,48 @@ async fn main(_spawner: Spawner) -> ! {
     };
 
     if !woke_from_standby {
+        Timer::after_millis(500).await;
         for _ in 0..10 {
             led.toggle();
             Timer::after_millis(50).await;
         }
     }
 
-    let rtc_init = power::rtc_init().is_ok();
-
     if !woke_from_standby {
         // Clear BKP regs
-        power::bkp_write_buf([0_u8; 20]);
+        rtc::bkp_write_buf([0_u8; 20]);
     }
 
-    let counter = power::bkp_read(1);
-    let _ = uwrite!(
-        buf,
-        "=== WAKE: cause={} rst={} csr={} rtc_init={} counter={}\r\n",
+    let uptime = rtc::uptime_ms();
+    let counter = rtc::bkp_read(1);
+
+    uart_write!(
+        uart_tx,
+        "--- WAKE: cause={} rst={} csr={} rtc_init={} uptime={} counter={}\r\n",
         reset.cause.as_str(),
         reset.rst_flags,
         reset.pwr_csr,
         rtc_init,
+        uptime,
         counter
     );
-    let _ = uart_tx.write(buf.as_bytes()).await;
-    let _ = uart_tx.flush().await;
-    buf.clear();
 
-    let mut bkp = power::bkp_read_buf();
-    let _ = uwrite!(buf, "=== BKP: {:?}\r\n", bkp);
-    let _ = uart_tx.write(buf.as_bytes()).await;
-    let _ = uart_tx.flush().await;
-    buf.clear();
+    let mut bkp = rtc::bkp_read_buf();
+    uart_write!(uart_tx, "--> BKP: {:?}\r\n", bkp);
 
     let c2 = counter.wrapping_add(1).wrapping_pow(2) as u32;
-    bkp[16..20].copy_from_slice(&c2.to_le_bytes());
-    power::bkp_write_buf(bkp);
+    bkp[2..6].copy_from_slice(&c2.to_le_bytes());
+    rtc::bkp_write_buf(bkp);
 
-    power::bkp_write(1, counter.wrapping_add(1));
+    rtc::bkp_write(1, counter.wrapping_add(1));
 
     loop {
         led.set_high();
-        power::stop_for_ms(500, RCC_CFG).unwrap();
+        rtc::stop_for_ms(100, RCC_CFG).unwrap();
         led.set_low();
 
         // Standby
-        power::standby_for_ms(2000, false, false);
+        rtc::standby_for_ms(5000, false, false);
     }
 }
 

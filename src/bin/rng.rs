@@ -120,8 +120,10 @@ fn uid() -> u64 {
 }
 
 #[cfg(feature = "time-driver-systick")]
+const STK: u32 = 0xE000_F000;
+
+#[cfg(feature = "time-driver-systick")]
 fn now_ticks() -> u64 {
-    const STK: u32 = 0xE000_F000;
     loop {
         let hi = unsafe { core::ptr::read_volatile((STK + 0x0C) as *const u32) };
         let lo = unsafe { core::ptr::read_volatile((STK + 0x08) as *const u32) };
@@ -132,7 +134,9 @@ fn now_ticks() -> u64 {
 }
 
 #[cfg(feature = "time-driver-tim2")]
+const TIM2: u32 = 0x4000_0000;
+
+#[cfg(feature = "time-driver-tim2")]
 fn now_ticks() -> u64 {
-    const TIM2: u32 = 0x4000_0000;
     (unsafe { core::ptr::read_volatile((TIM2 + 0x24) as *const u16) }) as u64
 }
