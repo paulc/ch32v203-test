@@ -40,6 +40,12 @@ bind_interrupts!(struct Irqs {
 const VREFINT: u32 = 1200;
 const ADC_COUNT: u32 = 4095;
 
+#[cfg(not(feature = "panic-uart"))]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
+
 #[embassy_executor::main(entry = "qingke_rt::entry")]
 async fn main(spawner: Spawner) -> ! {
     let reset = rtc::reset_cause(); // first thing, before init/await
@@ -143,10 +149,9 @@ async fn main(spawner: Spawner) -> ! {
         *NOW.lock().await = ts + SignedDuration::milliseconds(wait as i64); // whole second
         TICK_UPTIME.store(rtc::uptime_ms(), Ordering::Relaxed);
     }
+    let mut ticker = Ticker::every(Duration::from_secs(1));
 
     print_time().await;
-
-    let mut ticker = Ticker::every(Duration::from_secs(1));
 
     let (mut a, mut b) = (0_u64, 0_u64);
     loop {
@@ -471,7 +476,6 @@ mod cli {
     use v203::console_println;
     use v203::serial::{RxReceiverType, PORT1};
 
-    use embassy_time::Timer;
     use portable_atomic::Ordering;
     use time::{Month, SignedDuration, UtcOffset};
 
@@ -501,14 +505,10 @@ mod cli {
                     }
                     Some("load") => match load_bkp_time() {
                         Ok(ts) => {
-                            let wait = 1000 - ts.millisecond() as u64;
-                            Timer::after_millis(wait).await;
-                            {
-                                let mut now = crate::NOW.lock().await;
-                                // whole second
-                                *now = ts + SignedDuration::milliseconds(wait as i64);
-                            }
-                            crate::TICK_UPTIME.store(rtc::uptime_ms(), Ordering::Relaxed);
+                            let since_tick = rtc::uptime_ms()
+                                .saturating_sub(crate::TICK_UPTIME.load(Ordering::Relaxed));
+                            *crate::NOW.lock().await =
+                                ts - SignedDuration::milliseconds(since_tick as i64);
                             print_time().await;
                         }
                         Err(_) => console_println!("!! Error loading BKP time"),
@@ -586,44 +586,5 @@ mod cli {
                 }
             }
         }
-    }
-}
-
-mod panic_uart {
-
-    use ch32_hal::pac;
-    use ufmt::{uWrite, uwrite};
-
-    struct PanicUart;
-
-    impl uWrite for PanicUart {
-        type Error = core::convert::Infallible;
-
-        fn write_str(&mut self, s: &str) -> Result<(), Self::Error> {
-            let r = pac::USART1;
-            for &b in s.as_bytes() {
-                while !r.statr().read().txe() {}
-                r.datar().write(|w| w.set_dr(b as u16));
-            }
-            Ok(())
-        }
-    }
-
-    #[panic_handler]
-    pub fn panic(info: &core::panic::PanicInfo) -> ! {
-        unsafe { core::arch::asm!("csrci mstatus, 0x8") }; // disable interrupts (MIE)
-
-        let r = pac::USART1;
-        if r.ctlr1().read().ue() {
-            r.ctlr3().modify(|w| w.set_dmat(false)); // stop TX DMA
-            let mut w = PanicUart;
-            let _ = uwrite!(w, "\r\n!! PANIC");
-            if let Some(loc) = info.location() {
-                let _ = uwrite!(w, " at {}:{}:{}", loc.file(), loc.line(), loc.column());
-            }
-            let _ = uwrite!(w, "\r\n");
-            while !r.statr().read().tc() {}
-        }
-        loop {}
     }
 }

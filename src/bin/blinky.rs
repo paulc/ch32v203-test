@@ -8,7 +8,11 @@ use ch32_hal::try_println;
 
 use embassy_executor::Spawner;
 use embassy_time::Timer;
-use panic_halt as _;
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
 
 #[embassy_executor::main(entry = "qingke_rt::entry")]
 async fn main(_spawner: Spawner) -> ! {
