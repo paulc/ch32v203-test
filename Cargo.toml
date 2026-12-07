@@ -19,7 +19,7 @@ ch32-hal = {
     git = "https://github.com/ch32-rs/ch32-hal",
     version = "0.1.0",
     features = [
-        "ch32v203g6u6",
+        "ch32v203k8t6",
         "memory-x", 
         "embassy", 
         # Use time driver from crate features
@@ -49,8 +49,8 @@ ufmt = { version = "0.2.0" }
 heapless = { version = "0.9.3", features = ["ufmt"] }
 static_cell = "2.1.1"
 critical-section = "1.2.0"
-panic-halt = "1.0"
 rand = { version = "0.10.4", default-features = false }
+time = { version = "0.3.55", default-features = false }
 
 [profile.release]
 opt-level = "z"        # try "s" too — sometimes wins
