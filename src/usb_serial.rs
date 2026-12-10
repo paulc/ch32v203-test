@@ -7,8 +7,6 @@ use static_cell::StaticCell;
 use ch32_hal::peripherals::USBD;
 use ch32_hal::usbd::Driver;
 
-use crate::tx_pipe::TxPipe;
-
 ///
 /// Initialise USB task with handler fn (returns future so needs await/join)
 ///

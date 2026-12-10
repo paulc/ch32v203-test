@@ -68,20 +68,19 @@ mod console {
     use portable_atomic::{AtomicBool, Ordering};
     use static_cell::StaticCell;
 
+    use v203::tx_pipe::TxPipe;
     use v203::usb_serial::Disconnected;
 
     pub static ECHO: AtomicBool = AtomicBool::new(true);
 
     const LINE_BUF_LEN: usize = 64;
     const RX_CHANNEL_LEN: usize = 2;
-    const PIPE_LEN: usize = 256;
 
     pub type RxLineType = heapless::String<LINE_BUF_LEN>;
     pub type RxChannelType = Channel<CriticalSectionRawMutex, RxLineType, RX_CHANNEL_LEN>;
     pub type RxSenderType = Sender<'static, CriticalSectionRawMutex, RxLineType, RX_CHANNEL_LEN>;
     pub type RxReceiverType =
         Receiver<'static, CriticalSectionRawMutex, RxLineType, RX_CHANNEL_LEN>;
-    pub type TxPipe = Pipe<CriticalSectionRawMutex, PIPE_LEN>;
 
     pub static TX_PIPE: TxPipe = Pipe::new();
     pub static RX_CHANNEL: StaticCell<RxChannelType> = StaticCell::new();
@@ -91,12 +90,12 @@ mod console {
     /// Write to usb device
     #[macro_export]
     macro_rules! usb_println {
-        ($pipe:expr, $($arg:tt)*) => {{ let _ = ::ufmt::uwriteln!(&mut v203::serial::TxSink(&$pipe), $($arg)*); }};
+        ($pipe:expr, $($arg:tt)*) => {{ let _ = ::ufmt::uwriteln!(&mut v203::tx_pipe::TxSink(&$pipe), $($arg)*); }};
     }
 
     #[macro_export]
     macro_rules! usb_print {
-        ($pipe:expr, $($arg:tt)*) => {{ let _ = ::ufmt::uwrite!(&mut v203::serial::TxSink(&$pipe), $($arg)*); }};
+        ($pipe:expr, $($arg:tt)*) => {{ let _ = ::ufmt::uwrite!(&mut v203::tx_pipe::TxSink(&$pipe), $($arg)*); }};
     }
 
     pub fn make_handler() -> (
