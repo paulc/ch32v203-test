@@ -35,9 +35,23 @@ where
 {
     // Create embassy-usb Config
     let mut config = Config::new(0xc0de, 0xcafe);
+    let id = ch32_hal::signature::unique_id();
+
+    static SERIAL: StaticCell<heapless::String<16>> = StaticCell::new();
+    let serial = SERIAL.init(heapless::String::new());
+
+    let _ = ufmt::uwrite!(
+        serial,
+        "CH32-{:02x}{:02x}{:02x}{:02x}",
+        id[0],
+        id[1],
+        id[2],
+        id[3]
+    );
+
     config.manufacturer = Some("Embassy");
     config.product = Some("CH32");
-    config.serial_number = Some("ch32v203-001");
+    config.serial_number = Some(serial.as_str());
     config.max_power = 100;
     config.max_packet_size_0 = 64;
 
@@ -81,9 +95,7 @@ where
 {
     loop {
         class.wait_connection().await;
-        ch32_hal::try_println!(">> USB Connected");
         let _ = handler(&mut class).await;
-        ch32_hal::try_println!(">> USB Disconnected");
     }
 }
 
