@@ -7,7 +7,8 @@ use embassy_sync::pipe::Pipe;
 
 use portable_atomic::{AtomicBool, Ordering};
 
-const PIPE_LEN: usize = 256;
+use crate::tx_pipe::TxPipe;
+
 const LINE_BUF_LEN: usize = 64;
 const RX_CHANNEL_LEN: usize = 2;
 
@@ -18,7 +19,6 @@ pub type RxSenderType =
 pub type RxReceiverType =
     Receiver<'static, CriticalSectionRawMutex, heapless::String<LINE_BUF_LEN>, RX_CHANNEL_LEN>;
 pub type RxLine = heapless::String<LINE_BUF_LEN>;
-pub type TxPipe = Pipe<CriticalSectionRawMutex, PIPE_LEN>;
 
 pub struct Port {
     pub tx: TxPipe,
@@ -38,54 +38,22 @@ pub static PORT1: Port = Port::new();
 #[cfg(feature = "usart2")]
 pub static PORT2: Port = Port::new();
 
-pub struct TxSink(pub &'static TxPipe);
-
-impl TxSink {
-    pub fn push(&self, mut data: &[u8]) -> Result<(), ()> {
-        while !data.is_empty() {
-            match self.0.try_write(data) {
-                Ok(n) => data = &data[n..],
-                Err(_) => return Err(()), // pipe full
-            }
-        }
-        Ok(())
-    }
-}
-
-impl ufmt::uWrite for TxSink {
-    type Error = ();
-    fn write_str(&mut self, s: &str) -> Result<(), ()> {
-        let mut rest = s.as_bytes();
-        // Translate '\n' to '\r\n'
-        while let Some(i) = rest.iter().position(|&b| b == b'\n') {
-            let (head, tail) = rest.split_at(i);
-            self.push(head)?;
-            if head.last() != Some(&b'\r') {
-                self.push(b"\r")?;
-            }
-            self.push(b"\n")?;
-            rest = &tail[1..];
-        }
-        self.push(rest)
-    }
-}
-
 /// Print to default console
 #[macro_export]
 macro_rules! console_println {
-    ($($arg:tt)*) => {{ let _ = ::ufmt::uwriteln!(&mut $crate::serial::TxSink(&$crate::serial::PORT1.tx), $($arg)*); }};
+    ($($arg:tt)*) => {{ let _ = ::ufmt::uwriteln!(&mut $crate::tx_pipe::TxSink(&$crate::serial::PORT1.tx), $($arg)*); }};
 }
 
 /// Print to specific port
 #[macro_export]
 macro_rules! serial_print {
-    ($pipe:expr, $($arg:tt)*) => {{ let _ = ::ufmt::uwrite!(&mut $crate::serial::TxSink($pipe), $($arg)*); }};
+    ($pipe:expr, $($arg:tt)*) => {{ let _ = ::ufmt::uwrite!(&mut $crate::tx_pipe::TxSink($pipe), $($arg)*); }};
 }
 
 /// Print to specific port
 #[macro_export]
 macro_rules! serial_println {
-    ($pipe:expr, $($arg:tt)*) => {{ let _ = ::ufmt::uwriteln!(&mut $crate::serial::TxSink($pipe), $($arg)*); }};
+    ($pipe:expr, $($arg:tt)*) => {{ let _ = ::ufmt::uwriteln!(&mut $crate::tx_pipe::TxSink($pipe), $($arg)*); }};
 }
 
 pub async fn read_loop<T: usart::Instance>(

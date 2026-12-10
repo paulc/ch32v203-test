@@ -18,6 +18,12 @@ use v203::serial::{serial1_read, serial1_write, RxChannelType, RxReceiverType, P
 
 static RX_CHANNEL: StaticCell<RxChannelType> = StaticCell::new();
 
+#[cfg(not(feature = "panic-uart"))]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
+
 bind_interrupts!(struct Irqs {
     USART1 => ch32_hal::usart::InterruptHandler<ch32_hal::peripherals::USART1>;
 });
@@ -92,9 +98,4 @@ pub async fn serial_handler(chan: RxReceiverType) {
             }
         }
     }
-}
-
-#[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
-    loop {}
 }

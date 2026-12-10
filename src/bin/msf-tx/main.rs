@@ -21,7 +21,7 @@ use time::{OffsetDateTime, SignedDuration};
 
 use static_cell::StaticCell;
 
-use portable_atomic::{AtomicU64, Ordering};
+use portable_atomic::{AtomicBool, AtomicU64, Ordering};
 
 use v203::console_println;
 use v203::rtc;

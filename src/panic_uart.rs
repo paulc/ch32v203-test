@@ -1,6 +1,9 @@
 use ch32_hal::pac;
 use ufmt::{uWrite, uwrite};
 
+/// Write panic location over UART
+/// (Note that this adds about 5KB to .text)
+
 struct PanicUart;
 
 impl uWrite for PanicUart {
