@@ -1,17 +1,19 @@
-use v203::cli_types::{RxLine, RxReceiverType};
-use v203::console_print as cli_print;
-use v203::console_println as cli_println;
-use v203::serial_console::PORT1;
+use embassy_time::Timer;
 
 use portable_atomic::Ordering;
 use time::{Month, SignedDuration, UtcOffset};
 
-use embassy_time::Timer;
-
 use crate::bkp::{load_bkp_time, save_bkp_time};
 use crate::{print_time, PWM_ENABLE};
 
+use v203::cli_types::{RxLine, RxReceiverType};
 use v203::rtc;
+
+#[cfg(not(feature = "usb-console"))]
+use v203::{console_print as cli_print, console_println as cli_println};
+
+#[cfg(feature = "usb-console")]
+use v203::{usb_print as cli_print, usb_println as cli_println};
 
 pub async fn print_help() {
     for line in [
@@ -29,9 +31,29 @@ pub async fn print_help() {
     }
 }
 
+#[cfg(feature = "usb-console")]
+fn set_echo(a: bool) {
+    v203::usb_console::ECHO.store(a, Ordering::Relaxed);
+}
+
+#[cfg(feature = "usb-console")]
+fn get_echo() -> bool {
+    v203::usb_console::ECHO.load(Ordering::Relaxed)
+}
+
+#[cfg(not(feature = "usb-console"))]
+fn set_echo(a: bool) {
+    v203::serial_console::PORT1.echo.store(a, Ordering::Relaxed);
+}
+
+#[cfg(not(feature = "usb-console"))]
+fn get_echo() -> bool {
+    v203::serial_console::PORT1.echo.load(Ordering::Relaxed)
+}
+
 #[embassy_executor::task]
-pub async fn serial_handler(chan: RxReceiverType) {
-    PORT1.echo.store(true, Ordering::Relaxed);
+pub async fn cli_handler(chan: RxReceiverType) {
+    set_echo(true);
     loop {
         match chan.receive().await {
             RxLine::Line(line) => {
@@ -128,25 +150,25 @@ pub async fn serial_handler(chan: RxReceiverType) {
                         },
                         Some("echo") => {
                             if it.next().unwrap_or("on") == "on" {
-                                cli_println!("-- ECHO ON");
-                                PORT1.echo.store(true, Ordering::Relaxed);
+                                cli_println!(">> ECHO ON");
+                                set_echo(true);
                             } else {
-                                cli_println!("-- ECHO OFF");
-                                PORT1.echo.store(false, Ordering::Relaxed);
+                                cli_println!(">> ECHO OFF");
+                                set_echo(false);
                             }
                         }
                         Some(rx) => cli_println!("-- ERROR: {}", rx),
                         None => {}
                     }
 
-                    if PORT1.echo.load(Ordering::Relaxed) {
+                    if get_echo() {
                         cli_print!("## ");
                     }
                 }
             }
             _ => {
                 // RxLine::Empty | RxLine::Esc | RxLine::NotAscii => {
-                if PORT1.echo.load(Ordering::Relaxed) {
+                if get_echo() {
                     cli_print!("\r\n## ");
                 }
             }

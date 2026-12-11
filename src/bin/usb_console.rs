@@ -33,7 +33,7 @@ async fn main(spawner: Spawner) {
     SDIPrint::enable();
 
     let p = ch32_hal::init(ch32_hal::Config {
-        rcc: rcc::Config::SYSCLK_FREQ_144MHZ_HSI,
+        rcc: rcc::Config::SYSCLK_FREQ_96MHZ_HSE,
         ..Default::default()
     });
 
@@ -77,7 +77,7 @@ pub async fn cli_handler(chan: RxReceiverType) {
                     }
                 }
             }
-            RxLine::Empty | RxLine::Esc | RxLine::NotAscii => {
+            _ => {
                 if ECHO.load(Ordering::Relaxed) {
                     cli_print!("\r\n## ");
                 }

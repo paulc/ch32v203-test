@@ -11,6 +11,19 @@ platform-spin = ["embassy-executor/platform-spin"]
 platform-riscv32= ["embassy-executor/platform-riscv32"]
 usart2 = []
 panic-uart = []
+usb-console=[]
+
+[[bin]]
+name = "msf-tx"
+required-features = ["platform-spin"]
+
+[[bin]]
+name = "usb_console"
+required-features = ["platform-spin"]
+
+[[bin]]
+name = "usb"
+required-features = ["platform-spin"]
 
 [dependencies]
 qingke-rt = "0.8.4"
