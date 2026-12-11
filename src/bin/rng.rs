@@ -9,10 +9,12 @@ use embassy_executor::Spawner;
 use embassy_sync::channel::Channel;
 use embassy_time::{Duration, Ticker, Timer};
 
+use portable_atomic::Ordering;
 use static_cell::StaticCell;
 
-use v203::console_println;
-use v203::serial::{serial1_read, serial1_write, RxChannelType, RxReceiverType};
+use v203::cli_types::{RxChannelType, RxLine, RxReceiverType};
+use v203::serial_console::{serial1_read, serial1_write, PORT1};
+use v203::{console_print, console_println};
 
 use rand::rngs::SmallRng;
 use rand::{Rng, RngExt, SeedableRng};
@@ -85,9 +87,36 @@ async fn main(spawner: Spawner) -> ! {
 #[embassy_executor::task]
 pub async fn serial_handler(chan: RxReceiverType) {
     loop {
-        let line = chan.receive().await;
-        if !line.is_empty() {
-            console_println!(">> {}", line.trim_ascii());
+        match chan.receive().await {
+            RxLine::Line(line) => {
+                if !line.is_empty() {
+                    let mut it = line.split_ascii_whitespace();
+                    match it.next() {
+                        Some("hello") => {
+                            console_println!("-- Hello >>{}<<", it.next().unwrap_or("There"))
+                        }
+                        Some("echo") => {
+                            if it.next().unwrap_or("on") == "on" {
+                                console_println!("-- ECHO ON");
+                                PORT1.echo.store(true, Ordering::Relaxed);
+                            } else {
+                                console_println!("-- ECHO OFF");
+                                PORT1.echo.store(false, Ordering::Relaxed);
+                            }
+                        }
+                        Some(rx) => console_println!("-- RX: {}", rx),
+                        None => {}
+                    }
+                    if PORT1.echo.load(Ordering::Relaxed) {
+                        console_print!("## ");
+                    }
+                }
+            }
+            RxLine::Empty | RxLine::Esc | RxLine::NotAscii => {
+                if PORT1.echo.load(Ordering::Relaxed) {
+                    console_print!("\r\n## ");
+                }
+            }
         }
     }
 }

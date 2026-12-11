@@ -27,9 +27,10 @@ use embassy_time::{Duration, Ticker, Timer};
 
 use static_cell::StaticCell;
 
+use v203::cli_types::RxChannelType;
 use v203::console_println;
-use v203::power::{reset_cause, ResetCause};
-use v203::serial::{serial1_read, serial1_write, RxChannelType};
+use v203::rtc::{reset_cause, ResetCause};
+use v203::serial_console::{serial1_read, serial1_write};
 
 use crate::jdy23::{serial_handler, status_handler};
 
@@ -38,6 +39,12 @@ bind_interrupts!(struct Irqs {
     USART1 => ch32_hal::usart::InterruptHandler<ch32_hal::peripherals::USART1>;
     USART2 => ch32_hal::usart::InterruptHandler<ch32_hal::peripherals::USART2>;
 });
+
+#[cfg(not(feature = "panic-uart"))]
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    loop {}
+}
 
 #[embassy_executor::main(entry = "qingke_rt::entry")]
 async fn main(spawner: Spawner) -> ! {
@@ -144,8 +151,9 @@ mod jdy23 {
 
     use portable_atomic::{AtomicBool, Ordering};
 
-    use v203::console_println;
-    use v203::serial::{RxReceiverType, TxSink, PORT1};
+    use v203::cli_types::{RxLine, RxReceiverType, TxSink};
+    use v203::serial_console::PORT1;
+    use v203::{console_print, console_println};
 
     static CONNECTED_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
     static CONNECTED: AtomicBool = AtomicBool::new(false);
@@ -175,11 +183,6 @@ mod jdy23 {
         }
     }
 
-    #[panic_handler]
-    fn panic(_info: &core::panic::PanicInfo) -> ! {
-        loop {}
-    }
-
     #[embassy_executor::task]
     pub async fn serial_handler(
         chan: RxReceiverType,
@@ -193,51 +196,67 @@ mod jdy23 {
         console_println!("----- COMMAND MODE ------");
         loop {
             match select(chan.receive(), CONNECTED_SIGNAL.wait()).await {
-                Either::First(line) => {
-                    // Command mode
-                    if !line.is_empty() {
-                        let mut it = line.split_ascii_whitespace();
-                        match it.next() {
-                            Some("send") => {
-                                match send_cmd(
-                                    &mut tx,
-                                    &mut rx,
-                                    it.next().unwrap_or("AT+STAT").as_bytes(),
-                                )
-                                .await
-                                {
-                                    Ok(r) => console_println!(">>> {}", r.trim_ascii()),
+                Either::First(line) => match line {
+                    RxLine::Line(line) => {
+                        if !line.is_empty() {
+                            let mut it = line.split_ascii_whitespace();
+                            match it.next() {
+                                Some("help") => {
+                                    console_println!("send [AT Command]");
+                                    console_println!("status");
+                                    console_println!("reset");
+                                    console_println!("reset-baud");
+                                    console_println!("echo [on|off]");
+                                }
+                                Some("send") => {
+                                    match send_cmd(
+                                        &mut tx,
+                                        &mut rx,
+                                        it.next().unwrap_or("AT+STAT").as_bytes(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(r) => console_println!(">>> {}", r.trim_ascii()),
+                                        Err(e) => console_println!("!!! ERROR: {:#?}", e),
+                                    }
+                                }
+                                Some("status") => {
+                                    console_println!(
+                                        ">>> CONNECTED: {}",
+                                        CONNECTED.load(Ordering::Relaxed)
+                                    )
+                                }
+                                Some("reset") => match jdy23_config(&mut tx, &mut rx).await {
+                                    Ok(_) => console_println!(">>> CONFIG OK"),
+                                    Err(e) => console_println!(">>> CONFIG ERROR: {:#?}", e),
+                                },
+                                Some("reset-baud") => match check_baud(&mut tx, &mut rx).await {
+                                    Ok(_) => console_println!(">>> OK"),
                                     Err(e) => console_println!("!!! ERROR: {:#?}", e),
+                                },
+                                Some("echo") => {
+                                    if it.next().unwrap_or("on") == "on" {
+                                        console_println!("-- ECHO ON");
+                                        PORT1.echo.store(true, Ordering::Relaxed);
+                                    } else {
+                                        console_println!("-- ECHO OFF");
+                                        PORT1.echo.store(false, Ordering::Relaxed);
+                                    }
                                 }
+                                Some(rx) => console_println!("-- ERROR: {}", rx),
+                                None => {}
                             }
-                            Some("status") => {
-                                console_println!(
-                                    ">>> CONNECTED: {}",
-                                    CONNECTED.load(Ordering::Relaxed)
-                                )
+                            if PORT1.echo.load(Ordering::Relaxed) {
+                                console_print!("## ");
                             }
-                            Some("reset") => match jdy23_config(&mut tx, &mut rx).await {
-                                Ok(_) => console_println!(">>> CONFIG OK"),
-                                Err(e) => console_println!(">>> CONFIG ERROR: {:#?}", e),
-                            },
-                            Some("reset-baud") => match check_baud(&mut tx, &mut rx).await {
-                                Ok(_) => console_println!(">>> OK"),
-                                Err(e) => console_println!("!!! ERROR: {:#?}", e),
-                            },
-                            Some("echo") => {
-                                if it.next().unwrap_or("on") == "on" {
-                                    console_println!("-- ECHO ON");
-                                    PORT1.echo.store(true, Ordering::Relaxed);
-                                } else {
-                                    console_println!("-- ECHO OFF");
-                                    PORT1.echo.store(false, Ordering::Relaxed);
-                                }
-                            }
-                            Some(rx) => console_println!("-- ERROR: {}", rx),
-                            None => {}
                         }
                     }
-                }
+                    RxLine::Empty | RxLine::Esc | RxLine::NotAscii => {
+                        if PORT1.echo.load(Ordering::Relaxed) {
+                            console_print!("\r\n## ");
+                        }
+                    }
+                },
                 Either::Second(_) => {
                     // Transparent Mode
                     console_println!("----- TRANSPARENT MODE ------");
@@ -257,10 +276,11 @@ mod jdy23 {
                                 let _ = TxSink(&PORT1.tx).push(&buf[..n]);
                             }
                             Either3::First(Err(_)) => {}
-                            Either3::Second(line) => {
+                            Either3::Second(RxLine::Line(line)) => {
                                 let _ = tx.write(line.as_bytes()).await;
                                 let _ = tx.write(b"\r\n").await;
                             }
+                            Either3::Second(_) => {}
                             Either3::Third(_) => {
                                 // Timeout to force CONNECTED check
                             }

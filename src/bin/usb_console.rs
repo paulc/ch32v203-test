@@ -12,7 +12,9 @@ use ch32_hal::usbd::Driver;
 use embassy_executor::Spawner;
 use portable_atomic::Ordering;
 
-use v203::usb_console::{make_cli_handler, RxReceiverType, ECHO};
+use v203::cli_types::{RxLine, RxReceiverType};
+use v203::usb_console::{make_cli_handler, ECHO};
+use v203::usb_print as cli_print;
 use v203::usb_println as cli_println;
 use v203::usb_serial;
 
@@ -50,24 +52,35 @@ async fn main(spawner: Spawner) {
 #[embassy_executor::task]
 pub async fn cli_handler(chan: RxReceiverType) {
     loop {
-        let line = chan.receive().await;
-        if !line.is_empty() {
-            let mut it = line.split_ascii_whitespace();
-            match it.next() {
-                Some("hello") => {
-                    cli_println!("-- Hello >>{}<<", it.next().unwrap_or("There"))
-                }
-                Some("echo") => {
-                    if it.next().unwrap_or("on") == "on" {
-                        cli_println!("-- ECHO ON");
-                        ECHO.store(true, Ordering::Relaxed);
-                    } else {
-                        cli_println!("-- ECHO OFF");
-                        ECHO.store(false, Ordering::Relaxed);
+        match chan.receive().await {
+            RxLine::Line(line) => {
+                if !line.is_empty() {
+                    let mut it = line.split_ascii_whitespace();
+                    match it.next() {
+                        Some("hello") => {
+                            cli_println!("-- Hello >>{}<<", it.next().unwrap_or("There"))
+                        }
+                        Some("echo") => {
+                            if it.next().unwrap_or("on") == "on" {
+                                cli_println!("-- ECHO ON");
+                                ECHO.store(true, Ordering::Relaxed);
+                            } else {
+                                cli_println!("-- ECHO OFF");
+                                ECHO.store(false, Ordering::Relaxed);
+                            }
+                        }
+                        Some(rx) => cli_println!("-- RX: {}", rx),
+                        None => {}
+                    }
+                    if ECHO.load(Ordering::Relaxed) {
+                        cli_print!("## ");
                     }
                 }
-                Some(rx) => cli_println!("-- RX: {}", rx),
-                None => {}
+            }
+            RxLine::Empty | RxLine::Esc | RxLine::NotAscii => {
+                if ECHO.load(Ordering::Relaxed) {
+                    cli_print!("\r\n## ");
+                }
             }
         }
     }

@@ -23,9 +23,10 @@ use static_cell::StaticCell;
 
 use portable_atomic::{AtomicBool, AtomicU64, Ordering};
 
-use v203::console_println;
+use v203::cli_types::RxChannelType;
 use v203::rtc;
-use v203::serial::{serial1_read, serial1_write, RxChannelType};
+use v203::serial_console::{serial1_read, serial1_write};
+use v203::{console_print, console_println};
 
 mod bkp;
 mod cli;
@@ -34,6 +35,7 @@ mod msf;
 static RX_CHANNEL: StaticCell<RxChannelType> = StaticCell::new();
 static TICK_UPTIME: AtomicU64 = AtomicU64::new(0);
 
+pub static PWM_ENABLE: AtomicBool = AtomicBool::new(false);
 pub static NOW: Mutex<CriticalSectionRawMutex, OffsetDateTime> =
     Mutex::new(OffsetDateTime::UNIX_EPOCH);
 
@@ -115,6 +117,19 @@ async fn main(spawner: Spawner) -> ! {
     let vbat_mv = (vbat as u32 * vdda_mv) / ADC_COUNT;
     let temp = adc.convert(&mut Temperature, SampleTime::CYCLES71_5, Pga::X1);
 
+    for line in [
+        r"",
+        r" __  __ ____  _____   _______  __ ",
+        r"|  \/  / ___||  ___| |_   _\ \/ / ",
+        r"| |\/| \___ \| |_      | |  \  /  ",
+        r"| |  | |___) |  _|     | |  /  \  ",
+        r"|_|  |_|____/|_|       |_| /_/\_\ ",
+        r"",
+    ] {
+        console_println!("{}", line);
+        embassy_futures::yield_now().await;
+    }
+
     console_println!(
         ">> INIT: cause={} rst={} csr={} rtc_init={} vbat={}mV temp={}",
         reset.cause.as_str(),
@@ -156,6 +171,8 @@ async fn main(spawner: Spawner) -> ! {
     let mut ticker = Ticker::every(Duration::from_secs(1));
 
     print_time().await;
+
+    console_print!(">> CLI commands: `help`\r\n## ");
 
     let (mut a, mut b) = (0_u64, 0_u64);
     loop {

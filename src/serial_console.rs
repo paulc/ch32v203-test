@@ -1,24 +1,11 @@
 use ch32_hal::mode::Async;
 use ch32_hal::usart;
 
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::{Channel, Receiver, Sender};
 use embassy_sync::pipe::Pipe;
 
 use portable_atomic::{AtomicBool, Ordering};
 
-use crate::tx_pipe::TxPipe;
-
-const LINE_BUF_LEN: usize = 64;
-const RX_CHANNEL_LEN: usize = 2;
-
-pub type RxChannelType =
-    Channel<CriticalSectionRawMutex, heapless::String<LINE_BUF_LEN>, RX_CHANNEL_LEN>;
-pub type RxSenderType =
-    Sender<'static, CriticalSectionRawMutex, heapless::String<LINE_BUF_LEN>, RX_CHANNEL_LEN>;
-pub type RxReceiverType =
-    Receiver<'static, CriticalSectionRawMutex, heapless::String<LINE_BUF_LEN>, RX_CHANNEL_LEN>;
-pub type RxLine = heapless::String<LINE_BUF_LEN>;
+use crate::cli_types::{RxLine, RxSenderType, TxPipe, LINE_BUF_LEN};
 
 pub struct Port {
     pub tx: TxPipe,
@@ -41,7 +28,12 @@ pub static PORT2: Port = Port::new();
 /// Print to default console
 #[macro_export]
 macro_rules! console_println {
-    ($($arg:tt)*) => {{ let _ = ::ufmt::uwriteln!(&mut $crate::tx_pipe::TxSink(&$crate::serial::PORT1.tx), $($arg)*); }};
+    ($($arg:tt)*) => {{ let _ = ::ufmt::uwriteln!(&mut $crate::tx_pipe::TxSink(&$crate::serial_console::PORT1.tx), $($arg)*); }};
+}
+
+#[macro_export]
+macro_rules! console_print {
+    ($($arg:tt)*) => {{ let _ = ::ufmt::uwrite!(&mut $crate::tx_pipe::TxSink(&$crate::serial_console::PORT1.tx), $($arg)*); }};
 }
 
 /// Print to specific port
@@ -58,15 +50,23 @@ macro_rules! serial_println {
 
 pub async fn read_loop<T: usart::Instance>(
     mut rx: usart::UartRx<'static, T, Async>,
-    chan: RxSenderType,
+    rx_sender: RxSenderType,
     port: &'static Port,
 ) {
     let mut buf = [0u8; 16];
-    let mut line_buf: RxLine = heapless::String::new();
+    let mut line_buf = heapless::String::<LINE_BUF_LEN>::new();
     loop {
         match rx.read_until_idle(&mut buf).await {
             Ok(n) => {
-                if n > 0 && buf[..n].is_ascii() {
+                if buf[..n].contains(&0x1b) {
+                    // ESC
+                    line_buf.clear();
+                    rx_sender.send(RxLine::Esc).await;
+                } else if line_buf.is_empty() && buf[..n].trim_ascii().is_empty() {
+                    // EMPTY
+                    rx_sender.send(RxLine::Empty).await;
+                } else if buf[..n].is_ascii() {
+                    // ASCII
                     if port.echo.load(Ordering::Relaxed) {
                         let _ = port.tx.try_write(&buf[..n]);
                         if buf[n - 1] == b'\r' {
@@ -76,7 +76,7 @@ pub async fn read_loop<T: usart::Instance>(
                     let s = unsafe { str::from_utf8_unchecked(&buf[..n]) };
                     // Check if buffer full
                     if line_buf.push_str(s).is_err() {
-                        chan.send(line_buf.clone()).await; // Send line (possibly incomplete)
+                        rx_sender.send(RxLine::Line(line_buf.clone())).await; // Send line (possibly incomplete)
                         line_buf.clear();
                         let _ = line_buf.push_str(s); // Always safe
                     }
@@ -84,10 +84,14 @@ pub async fn read_loop<T: usart::Instance>(
                     while let Some(i) = line_buf.find(['\n', '\r']) {
                         let line = line_buf[..i].trim_ascii();
                         if !line.is_empty() {
-                            chan.send(RxLine::try_from(line).unwrap()).await;
+                            rx_sender.send(RxLine::Line(line.try_into().unwrap())).await;
                         }
                         line_buf.drain(..=i);
                     }
+                } else {
+                    // NOT ASCII
+                    rx_sender.send(RxLine::NotAscii).await;
+                    line_buf.clear();
                 }
             }
             Err(e) => {

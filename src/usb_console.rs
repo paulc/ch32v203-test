@@ -4,23 +4,14 @@ use ch32_hal::usbd::Driver;
 use embassy_usb::class::cdc_acm::device::CdcAcmClass;
 
 use embassy_futures::select::{select, Either};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::channel::{Channel, Receiver, Sender};
+use embassy_sync::channel::Channel;
 use embassy_sync::pipe::Pipe;
 
 use portable_atomic::{AtomicBool, Ordering};
 use static_cell::StaticCell;
 
-use crate::tx_pipe::TxPipe;
+use crate::cli_types::{RxChannelType, RxLine, RxReceiverType, RxSenderType, TxPipe, LINE_BUF_LEN};
 use crate::usb_serial::Disconnected;
-
-const LINE_BUF_LEN: usize = 64;
-const RX_CHANNEL_LEN: usize = 2;
-
-pub type RxLineType = heapless::String<LINE_BUF_LEN>;
-pub type RxChannelType = Channel<CriticalSectionRawMutex, RxLineType, RX_CHANNEL_LEN>;
-pub type RxSenderType = Sender<'static, CriticalSectionRawMutex, RxLineType, RX_CHANNEL_LEN>;
-pub type RxReceiverType = Receiver<'static, CriticalSectionRawMutex, RxLineType, RX_CHANNEL_LEN>;
 
 pub static ECHO: AtomicBool = AtomicBool::new(true);
 pub static TX_PIPE: TxPipe = Pipe::new();
@@ -67,11 +58,16 @@ pub fn make_cli_handler() -> (
     let handler_f = async |class: &mut CdcAcmClass<'static, Driver<'static, USBD>>| -> Result<(), Disconnected> {
             let mut usb_buf = [0u8; 64];
             let mut pipe_buf = [0u8; 64];
-            let mut line_buf = RxLineType::new();
+            let mut line_buf = heapless::String::<LINE_BUF_LEN>::new();
             loop {
                 match select(class.read_packet(&mut usb_buf), TX_PIPE.read(&mut pipe_buf)).await {
                     Either::First(Ok(n)) => {
-                        if n > 0 && usb_buf[..n].is_ascii() {
+                        if usb_buf[..n].contains(&0x1b) { // ESC
+                            line_buf.clear();
+                            rx_sender.send(RxLine::Esc).await;
+                        } else if line_buf.is_empty() && usb_buf[..n].trim_ascii().is_empty() { // EMPTY
+                            rx_sender.send(RxLine::Empty).await;
+                        } else if usb_buf[..n].is_ascii() { // ASCII
                             if ECHO.load(Ordering::Relaxed) {
                                 let _ = TX_PIPE.try_write(&usb_buf[..n]);
                                 if usb_buf[n - 1] == b'\r' {
@@ -81,7 +77,7 @@ pub fn make_cli_handler() -> (
                             let s = unsafe { str::from_utf8_unchecked(&usb_buf[..n]) };
                             // Check if buffer full
                             if line_buf.push_str(s).is_err() {
-                                rx_sender.send(line_buf.clone()).await; // Send line (possibly incomplete)
+                                rx_sender.send(RxLine::Line(line_buf.clone())).await; // Send line (possibly incomplete)
                                 line_buf.clear();
                                 let _ = line_buf.push_str(s); // Always safe
                             }
@@ -89,10 +85,13 @@ pub fn make_cli_handler() -> (
                             while let Some(i) = line_buf.find(['\n', '\r']) {
                                 let line = line_buf[..i].trim_ascii();
                                 if !line.is_empty() {
-                                    rx_sender.send(RxLineType::try_from(line).unwrap()).await;
+                                    rx_sender.send(RxLine::Line(line.try_into().unwrap())).await;
                                 }
                                 line_buf.drain(..=i);
                             }
+                        } else { // NOT ASCII
+                            rx_sender.send(RxLine::NotAscii).await;
+                            line_buf.clear();
                         }
                     }
                     Either::Second(n) => {
