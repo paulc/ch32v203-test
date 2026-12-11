@@ -127,7 +127,7 @@ async fn main(spawner: Spawner) -> ! {
         r"",
     ] {
         console_println!("{}", line);
-        embassy_futures::yield_now().await;
+        Timer::after_millis(5).await;
     }
 
     console_println!(
@@ -157,9 +157,9 @@ async fn main(spawner: Spawner) -> ! {
         CountingMode::EdgeAlignedUp,
     );
 
-    // Set duty cycle and enable PWM
+    // Set duty cycle and disable PWM (wait for PWM_ENABLE)
     pwm.set_duty(TimerChannel::Ch1, pwm.get_max_duty() / 2);
-    pwm.enable(TimerChannel::Ch1);
+    pwm.disable(TimerChannel::Ch1);
 
     // Try to recover clock
     if let Ok(ts) = bkp::load_bkp_time() {

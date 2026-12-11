@@ -6,6 +6,8 @@ use v203::serial_console::PORT1;
 use portable_atomic::Ordering;
 use time::{Month, SignedDuration, UtcOffset};
 
+use embassy_time::Timer;
+
 use crate::bkp::{load_bkp_time, save_bkp_time};
 use crate::{print_time, PWM_ENABLE};
 
@@ -23,7 +25,7 @@ pub async fn print_help() {
         "help                :: Display help",
     ] {
         cli_println!("{}", line);
-        embassy_futures::yield_now().await;
+        Timer::after_millis(5).await;
     }
 }
 
