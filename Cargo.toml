@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["platform-riscv32", "time-driver-systick"]
+default = ["platform-spin", "time-driver-systick"]
 time-driver-systick = []
 time-driver-tim2 = ["ch32-hal/time-driver-tim2"]
 platform-spin = ["embassy-executor/platform-spin"]

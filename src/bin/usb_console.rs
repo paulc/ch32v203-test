@@ -16,7 +16,7 @@ use v203::cli_types::{RxLine, RxReceiverType};
 use v203::usb_console::{make_cli_handler, ECHO};
 use v203::usb_print as cli_print;
 use v203::usb_println as cli_println;
-use v203::usb_serial;
+use v203::usb_serial::init as usb_init;
 
 #[cfg(not(feature = "panic-uart"))]
 #[panic_handler]
@@ -37,16 +37,16 @@ async fn main(spawner: Spawner) {
         ..Default::default()
     });
 
+    try_println!(">> INIT");
+
     // LED
     let mut _led = Output::new(p.PA15, Level::Low, Default::default());
-
-    try_println!(">> INIT");
 
     let driver: Driver<'static, USBD> = Driver::new(p.USBD, Irqs, p.PA12, p.PA11);
     let (usb_handler, rx_channel) = make_cli_handler();
 
     spawner.spawn(cli_handler(rx_channel).unwrap());
-    usb_serial::init(driver, spawner, usb_handler).await;
+    usb_init(driver, spawner, usb_handler).await;
 }
 
 #[embassy_executor::task]
@@ -77,6 +77,8 @@ pub async fn cli_handler(chan: RxReceiverType) {
                     }
                 }
             }
+            RxLine::Connected => try_println!(">> CONNECTED"),
+            RxLine::Disconnected => try_println!(">> DISCONNECTED"),
             _ => {
                 if ECHO.load(Ordering::Relaxed) {
                     cli_print!("\r\n## ");

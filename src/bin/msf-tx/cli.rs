@@ -4,7 +4,7 @@ use portable_atomic::Ordering;
 use time::{Month, SignedDuration, UtcOffset};
 
 use crate::bkp::{load_bkp_time, save_bkp_time};
-use crate::{print_time, PWM_ENABLE};
+use crate::PWM_ENABLE;
 
 use v203::cli_types::{RxLine, RxReceiverType};
 use v203::rtc;
@@ -15,16 +15,47 @@ use v203::{console_print as cli_print, console_println as cli_println};
 #[cfg(feature = "usb-console")]
 use v203::{usb_print as cli_print, usb_println as cli_println};
 
+pub async fn print_time() {
+    let now = {
+        let now = crate::NOW.lock().await;
+        *now
+    };
+    cli_println!(
+        ">> TIME: {}-{}-{} {}:{}:{} {}",
+        now.year(),
+        now.month() as u8,
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        if now.offset().is_utc() { "GMT" } else { "BST" }
+    )
+}
+
+pub async fn print_banner() {
+    for line in [
+        r"",
+        r" __  __ ____  _____   _______  __ ",
+        r"|  \/  / ___||  ___| |_   _\ \/ / ",
+        r"| |\/| \___ \| |_      | |  \  /  ",
+        r"| |  | |___) |  _|     | |  /  \  ",
+        r"|_|  |_|____/|_|       |_| /_/\_\ ",
+        r"",
+    ] {
+        cli_println!("{}", line);
+        Timer::after_millis(5).await;
+    }
+}
 pub async fn print_help() {
     for line in [
-        "pwm [on|off]        :: PWM On/Off",
-        "time [hh:mm:ss]     :: Display/Set Time",
-        "date [yyyy-mm-dd]   :: Display/Set Date",
-        "bst [on|off]        :: Display/Set BST",
-        "echo [on|off]       :: Display/Set TTY echo",
-        "save                :: Save time to BKP",
-        "load                :: Load time from BKP",
-        "help                :: Display help",
+        r"pwm [on|off]        :: PWM On/Off",
+        r"time [hh:mm:ss]     :: Display/Set Time",
+        r"date [yyyy-mm-dd]   :: Display/Set Date",
+        r"bst [on|off]        :: Display/Set BST",
+        r"echo [on|off]       :: Display/Set TTY echo",
+        r"save                :: Save time to BKP",
+        r"load                :: Load time from BKP",
+        r"help                :: Display help",
     ] {
         cli_println!("{}", line);
         Timer::after_millis(5).await;
@@ -54,6 +85,8 @@ fn get_echo() -> bool {
 #[embassy_executor::task]
 pub async fn cli_handler(chan: RxReceiverType) {
     set_echo(true);
+    print_banner().await;
+    cli_println!(">> CLI commands: `help`");
     loop {
         match chan.receive().await {
             RxLine::Line(line) => {
@@ -164,6 +197,14 @@ pub async fn cli_handler(chan: RxReceiverType) {
                     if get_echo() {
                         cli_print!("## ");
                     }
+                }
+            }
+            RxLine::Connected => {
+                if get_echo() {
+                    print_banner().await;
+                    cli_println!(">> CLI commands: `help`");
+                    print_time().await;
+                    cli_print!("## ");
                 }
             }
             _ => {

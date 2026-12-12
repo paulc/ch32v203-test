@@ -6,6 +6,8 @@ pub const LINE_BUF_LEN: usize = 64;
 const RX_CHANNEL_LEN: usize = 2;
 
 pub enum RxLine {
+    Connected,
+    Disconnected,
     Line(heapless::String<LINE_BUF_LEN>),
     Esc,
     Empty,

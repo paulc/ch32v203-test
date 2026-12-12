@@ -1,5 +1,7 @@
 use embassy_executor::Spawner;
-use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Config as CdcAcmConfig, State};
+use embassy_usb::class::cdc_acm::device::{
+    CdcAcmClass, Config as CdcAcmConfig, Receiver, Sender, State,
+};
 use embassy_usb::driver::EndpointError;
 use embassy_usb::{Builder, Config, UsbDevice};
 use static_cell::StaticCell;
@@ -14,24 +16,45 @@ use ch32_hal::usbd::Driver;
 ///                         Driver::new(p.USBD, Irqs, p.PA12, p.PA11);
 ///
 ///    // Define handler as either closure or async fn
-///    let handler = async |class: &mut CdcAcmClass<'static, Driver<'static, USBD>>| -> Result<(), Disconnected> {
-///        let mut buf = [0u8; 64];
-///        loop {
-///            let n = class.read_packet(&mut buf).await?;
-///            defmt::info!("data: {:x}", &buf[..n]);
-///            class.write_packet(&buf[..n]).await?;
-///        }
-///    };
+///    let handler = async |sender: &mut UsbSender, receiver: &mut UsbReceiver| -> Result<(), Disconnected> {
+///         let mut buf = [0u8; 64];
+///         let mut connected = false;
+///         loop {
+///             match select(receiver.read_packet(&mut buf), Timer::after_millis(500)).await {
+///                 Either::First(Ok(n)) => {
+///                     if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+///                         try_println!(">> RX: {}", s);
+///                     } else {
+///                         try_println!(">> RX: {:?}", &buf[..n]);
+///                     }
+///                     sender.write_packet(&buf[..n]).await?;
+///                 }
+///                 Either::First(Err(e)) => return Err(e.into()),
+///                 Either::Second(_) => match (connected, sender.dtr()) {
+///                     (true, false) => {
+///                         connected = false;
+///                     }
+///                     (false, true) => {
+///                         connected = true;
+///                     }
+///                     _ => {}
+///                 },
+///             }
+///         }
+///     }
 ///
-///    usb_serial_task::init(driver, spawner, handler).await;
+///     init(driver, spawner, handler).await;
 ///
+pub type UsbSender = Sender<'static, Driver<'static, USBD>>;
+pub type UsbReceiver = Receiver<'static, Driver<'static, USBD>>;
+
 pub fn init<F>(
     driver: Driver<'static, USBD>,
     spawner: Spawner,
     handler: F,
 ) -> impl Future<Output = ()>
 where
-    F: AsyncFnMut(&mut CdcAcmClass<'static, Driver<'static, USBD>>) -> Result<(), Disconnected>,
+    F: AsyncFnMut(&mut UsbSender, &mut UsbReceiver) -> Result<(), Disconnected>,
 {
     // Create embassy-usb Config
     let mut config = Config::new(0xc0de, 0xcafe);
@@ -81,21 +104,22 @@ where
 
     // Create classes on the builder.
     let class = CdcAcmClass::new(&mut builder, state, CdcAcmConfig::new());
+    let (sender, receiver) = class.split();
 
     // Build the builder.
     let usb = builder.build();
 
     spawner.spawn(usb_task(usb).unwrap());
-    run_handler(class, handler) // generic, returned to caller
+    run_handler(sender, receiver, handler) // generic, returned to caller
 }
 
-async fn run_handler<F>(mut class: CdcAcmClass<'static, Driver<'static, USBD>>, mut handler: F)
+async fn run_handler<F>(mut sender: UsbSender, mut receiver: UsbReceiver, mut handler: F)
 where
-    F: AsyncFnMut(&mut CdcAcmClass<'static, Driver<'static, USBD>>) -> Result<(), Disconnected>,
+    F: AsyncFnMut(&mut UsbSender, &mut UsbReceiver) -> Result<(), Disconnected>,
 {
     loop {
-        class.wait_connection().await;
-        let _ = handler(&mut class).await;
+        receiver.wait_connection().await;
+        let _ = handler(&mut sender, &mut receiver).await;
     }
 }
 

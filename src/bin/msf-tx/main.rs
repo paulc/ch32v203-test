@@ -22,10 +22,10 @@ use portable_atomic::{AtomicBool, AtomicU64, Ordering};
 use v203::rtc;
 
 #[cfg(feature = "usb-console")]
-use v203::{usb_print as cli_print, usb_println as cli_println};
+use v203::usb_println as cli_println;
 
 #[cfg(not(feature = "usb-console"))]
-use v203::{console_print as cli_print, console_println as cli_println};
+use v203::console_println as cli_println;
 
 mod bkp;
 mod cli;
@@ -94,19 +94,6 @@ async fn main(spawner: Spawner) -> ! {
         let vbat_mv = (vbat as u32 * vdda_mv) / ADC_COUNT;
         let temp = adc.convert(&mut Temperature, SampleTime::CYCLES71_5, Pga::X1);
 
-        for line in [
-            r"",
-            r" __  __ ____  _____   _______  __ ",
-            r"|  \/  / ___||  ___| |_   _\ \/ / ",
-            r"| |\/| \___ \| |_      | |  \  /  ",
-            r"| |  | |___) |  _|     | |  /  \  ",
-            r"|_|  |_|____/|_|       |_| /_/\_\ ",
-            r"",
-        ] {
-            cli_println!("{}", line);
-            Timer::after_millis(5).await;
-        }
-
         cli_println!(
             ">> INIT: cause={} rst={} csr={} rtc_init={} vbat={}mV temp={}",
             reset.cause.as_str(),
@@ -146,10 +133,7 @@ async fn main(spawner: Spawner) -> ! {
             TICK_UPTIME.store(rtc::uptime_ms(), Ordering::Relaxed);
         }
         let mut ticker = Ticker::every(Duration::from_secs(1));
-
-        print_time().await;
-
-        cli_print!(">> CLI commands: `help`\r\n## ");
+        cli::print_time().await;
 
         let (mut a, mut b) = (0_u64, 0_u64);
         loop {
@@ -256,21 +240,4 @@ pub async fn standby_handler(mut standby: ExtiInput<'static>) {
             let _ = rtc::standby_for_ms(u32::MAX, false, true);
         }
     }
-}
-
-pub async fn print_time() {
-    let now = {
-        let now = crate::NOW.lock().await;
-        *now
-    };
-    cli_println!(
-        ">> TIME: {}-{}-{} {}:{}:{} {}",
-        now.year(),
-        now.month() as u8,
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second(),
-        if now.offset().is_utc() { "GMT" } else { "BST" }
-    )
 }

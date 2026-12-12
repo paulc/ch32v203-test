@@ -10,9 +10,10 @@ use ch32_hal::try_println;
 use ch32_hal::usbd::Driver;
 
 use embassy_executor::Spawner;
-use embassy_usb::class::cdc_acm::device::CdcAcmClass;
+use embassy_futures::select::{select, Either};
+use embassy_time::Timer;
 
-use v203::usb_serial;
+use v203::usb_serial::{init as usb_init, Disconnected, UsbReceiver, UsbSender};
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
@@ -39,20 +40,34 @@ async fn main(spawner: Spawner) {
 
     let driver: Driver<'static, USBD> = Driver::new(p.USBD, Irqs, p.PA12, p.PA11);
 
-    usb_serial::init(driver, spawner, echo).await;
+    usb_init(driver, spawner, echo).await;
 }
 
-async fn echo(
-    class: &mut CdcAcmClass<'static, Driver<'static, USBD>>,
-) -> Result<(), usb_serial::Disconnected> {
+async fn echo(sender: &mut UsbSender, receiver: &mut UsbReceiver) -> Result<(), Disconnected> {
     let mut buf = [0u8; 64];
+    let mut connected = false;
     loop {
-        let n = class.read_packet(&mut buf).await?;
-        if let Ok(s) = core::str::from_utf8(&buf[..n]) {
-            try_println!(">> RX: {}", s);
-        } else {
-            try_println!(">> RX: {:?}", &buf[..n]);
+        match select(receiver.read_packet(&mut buf), Timer::after_millis(500)).await {
+            Either::First(Ok(n)) => {
+                if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+                    try_println!(">> RX: {}", s);
+                } else {
+                    try_println!(">> RX: {:?}", &buf[..n]);
+                }
+                sender.write_packet(&buf[..n]).await?;
+            }
+            Either::First(Err(e)) => return Err(e.into()),
+            Either::Second(_) => match (connected, sender.dtr()) {
+                (true, false) => {
+                    connected = false;
+                    try_println!(">> DISCONNECTED");
+                }
+                (false, true) => {
+                    connected = true;
+                    try_println!(">> CONNECTED");
+                }
+                _ => {}
+            },
         }
-        class.write_packet(&buf[..n]).await?;
     }
 }
