@@ -55,6 +55,8 @@ pub async fn read_loop<T: usart::Instance>(
 ) {
     let mut buf = [0u8; 16];
     let mut line_buf = heapless::String::<LINE_BUF_LEN>::new();
+    // We dont have DTR so send connected
+    rx_sender.send(RxLine::Connected).await;
     loop {
         match rx.read_until_idle(&mut buf).await {
             Ok(n) => {

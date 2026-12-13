@@ -68,6 +68,15 @@ async fn main(spawner: Spawner) -> ! {
     // Pull down all GPIOs to reduce sleep current
     rtc::gpio_all_pulldown(false);
 
+    // Try to recover clock
+    if let Ok(ts) = bkp::load_bkp_time() {
+        let wait = 1000 - ts.millisecond() as u64;
+        Timer::after_millis(wait).await;
+        *NOW.lock().await = ts + SignedDuration::milliseconds(wait as i64); // whole second
+        TICK_UPTIME.store(rtc::uptime_ms(), Ordering::Relaxed);
+    }
+    let mut ticker = Ticker::every(Duration::from_secs(1));
+
     // Create main task for USB console join
     let main_task = async {
         // PWM LED
@@ -124,16 +133,6 @@ async fn main(spawner: Spawner) -> ! {
         // Set duty cycle and disable PWM (wait for PWM_ENABLE)
         pwm.set_duty(TimerChannel::Ch1, pwm.get_max_duty() / 2);
         pwm.disable(TimerChannel::Ch1);
-
-        // Try to recover clock
-        if let Ok(ts) = bkp::load_bkp_time() {
-            let wait = 1000 - ts.millisecond() as u64;
-            Timer::after_millis(wait).await;
-            *NOW.lock().await = ts + SignedDuration::milliseconds(wait as i64); // whole second
-            TICK_UPTIME.store(rtc::uptime_ms(), Ordering::Relaxed);
-        }
-        let mut ticker = Ticker::every(Duration::from_secs(1));
-        cli::print_time().await;
 
         let (mut a, mut b) = (0_u64, 0_u64);
         loop {

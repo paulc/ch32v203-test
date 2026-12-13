@@ -103,7 +103,7 @@ pub async fn serial_handler(chan: RxReceiverType) {
                     }
                 }
             }
-            RxLine::Empty | RxLine::Esc | RxLine::NotAscii => {
+            _ => {
                 if PORT1.echo.load(Ordering::Relaxed) {
                     console_print!("\r\n## ");
                 }

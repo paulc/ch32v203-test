@@ -34,7 +34,6 @@ pub async fn print_time() {
 
 pub async fn print_banner() {
     for line in [
-        r"",
         r" __  __ ____  _____   _______  __ ",
         r"|  \/  / ___||  ___| |_   _\ \/ / ",
         r"| |\/| \___ \| |_      | |  \  /  ",
@@ -85,8 +84,6 @@ fn get_echo() -> bool {
 #[embassy_executor::task]
 pub async fn cli_handler(chan: RxReceiverType) {
     set_echo(true);
-    print_banner().await;
-    cli_println!(">> CLI commands: `help`");
     loop {
         match chan.receive().await {
             RxLine::Line(line) => {
