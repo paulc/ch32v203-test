@@ -17,7 +17,7 @@
 //
 use ch32_hal::bind_interrupts;
 use ch32_hal::exti::ExtiInput;
-use ch32_hal::gpio::{Level, Output, Pull};
+use ch32_hal::gpio::{Level, Output, Pull, Speed};
 use ch32_hal::usart;
 use ch32_hal::wdg::IndependentWatchdog;
 
@@ -94,7 +94,6 @@ async fn main(spawner: Spawner) -> ! {
     // Create JDY23 uart
     let jdy23_tx = p.PA2;
     let jdy23_rx = p.PA3;
-    let jdy23_config = usart::Config::default(); // Default to 115200 - use check_baud to force module
 
     let (jdy23_tx, jdy23_rx) = match usart::Uart::new(
         p.USART2,
@@ -103,7 +102,7 @@ async fn main(spawner: Spawner) -> ! {
         Irqs,
         p.DMA1_CH7,
         p.DMA1_CH6,
-        jdy23_config,
+        usart::Config::default(), // Default to 115200 - use check_baud to force module
     ) {
         Ok(uart) => uart.split(),
         Err(_) => {
@@ -111,19 +110,15 @@ async fn main(spawner: Spawner) -> ! {
         }
     };
 
-    console_println!(r"      _ ______   __   ____  _____ ");
-    console_println!(r"     | |  _ \ \ / /  |___ \|___ / ");
-    console_println!(r"  _  | | | | \ V /____ __) | |_ \ ");
-    console_println!(r" | |_| | |_| || |_____/ __/ ___) |");
-    console_println!(r"  \___/|____/ |_|    |_____|____/ ");
-    console_println!(r"                                  ");
+    // PWRC
+    let pwrc = Output::new(p.PA1, Level::High, Speed::Low);
 
     // ALlow serial port to flush
-    Timer::after_millis(100).await;
+    let _ = Timer::after_millis(100).await;
 
-    spawner.spawn(serial_handler(rx_receiver, jdy23_tx, jdy23_rx).unwrap());
+    spawner.spawn(serial_handler(rx_receiver, jdy23_tx, jdy23_rx, pwrc).unwrap());
 
-    let status = ExtiInput::new(p.PA0, p.EXTI0, Pull::None);
+    let status = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down);
     spawner.spawn(status_handler(status).unwrap());
 
     // LED
@@ -140,6 +135,7 @@ async fn main(spawner: Spawner) -> ! {
 
 mod jdy23 {
     use ch32_hal::exti::ExtiInput;
+    use ch32_hal::gpio::Output;
     use ch32_hal::mode::Async;
     use ch32_hal::signature::unique_id;
     use ch32_hal::usart;
@@ -188,12 +184,8 @@ mod jdy23 {
         chan: RxReceiverType,
         mut tx: usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
         mut rx: usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
+        mut pwrc: Output<'static>,
     ) {
-        if let Err(e) = jdy23_config(&mut tx, &mut rx).await {
-            console_println!("!!! ERROR: {:#?}", e);
-            panic!("JDY23_CONFIG");
-        }
-        console_println!("----- COMMAND MODE ------");
         loop {
             match select(chan.receive(), CONNECTED_SIGNAL.wait()).await {
                 Either::First(line) => match line {
@@ -205,13 +197,14 @@ mod jdy23 {
                                     console_println!("send [AT Command]");
                                     console_println!("status");
                                     console_println!("reset");
-                                    console_println!("reset-baud");
+                                    console_println!("baud <speed>");
                                     console_println!("echo [on|off]");
                                 }
                                 Some("send") => {
                                     match send_cmd(
                                         &mut tx,
                                         &mut rx,
+                                        &mut pwrc,
                                         it.next().unwrap_or("AT+STAT").as_bytes(),
                                     )
                                     .await
@@ -226,14 +219,23 @@ mod jdy23 {
                                         CONNECTED.load(Ordering::Relaxed)
                                     )
                                 }
-                                Some("reset") => match jdy23_config(&mut tx, &mut rx).await {
-                                    Ok(_) => console_println!(">>> CONFIG OK"),
-                                    Err(e) => console_println!(">>> CONFIG ERROR: {:#?}", e),
-                                },
-                                Some("reset-baud") => match check_baud(&mut tx, &mut rx).await {
-                                    Ok(_) => console_println!(">>> OK"),
-                                    Err(e) => console_println!("!!! ERROR: {:#?}", e),
-                                },
+                                Some("reset") => {
+                                    match jdy23_config(&mut tx, &mut rx, &mut pwrc).await {
+                                        Ok(_) => console_println!(">>> CONFIG OK"),
+                                        Err(e) => console_println!(">>> CONFIG ERROR: {:#?}", e),
+                                    }
+                                }
+                                Some("baud") => {
+                                    if let Ok(speed) = it.next().unwrap_or("115200").parse::<u32>()
+                                    {
+                                        match set_baud(&mut tx, &mut rx, speed).await {
+                                            Ok(_) => console_println!(">>> OK"),
+                                            Err(e) => console_println!("!!! ERROR: {:#?}", e),
+                                        }
+                                    } else {
+                                        console_println!("!!! ERROR: Invalid speed");
+                                    }
+                                }
                                 Some("echo") => {
                                     if it.next().unwrap_or("on") == "on" {
                                         console_println!("-- ECHO ON");
@@ -256,6 +258,21 @@ mod jdy23 {
                             console_print!("\r\n## ");
                         }
                     }
+                    RxLine::Connected => {
+                        PORT1.echo.store(true, Ordering::Relaxed);
+                        console_println!(r"      _ ______   __   ____  _____ ");
+                        console_println!(r"     | |  _ \ \ / /  |___ \|___ / ");
+                        console_println!(r"  _  | | | | \ V /____ __) | |_ \ ");
+                        console_println!(r" | |_| | |_| || |_____/ __/ ___) |");
+                        console_println!(r"  \___/|____/ |_|    |_____|____/ ");
+                        console_println!(r"                                  ");
+                        if let Err(e) = jdy23_config(&mut tx, &mut rx, &mut pwrc).await {
+                            console_println!("!!! ERROR: {:#?}", e);
+                            // panic!("JDY23_CONFIG");
+                        }
+                        console_println!("----- COMMAND MODE ------");
+                    }
+                    _ => {}
                 },
                 Either::Second(_) => {
                     // Transparent Mode
@@ -295,6 +312,7 @@ mod jdy23 {
     async fn jdy23_config(
         tx: &mut usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
         rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
+        pwrc: &mut Output<'static>,
     ) -> Result<(), Jdy23Error> {
         async {
             console_println!("----- JDY23 CONFIG ------");
@@ -306,57 +324,81 @@ mod jdy23 {
                 let _ = ufmt::uwrite!(&mut device_name, "{:02X}", *b);
             }
 
-            let mut device_mac = heapless::String::<12>::new();
-            for b in unique_id().iter().take(6) {
-                let _ = ufmt::uwrite!(&mut device_mac, "{:02X}", *b);
-            }
-
             let mut name = heapless::String::<24>::new();
             let mut set_name = heapless::String::<24>::new();
             let _ = ufmt::uwrite!(&mut name, "+NAME:{}", device_name);
             let _ = ufmt::uwrite!(&mut set_name, "AT+NAME{}", device_name);
 
-            let mut mac = heapless::String::<24>::new();
-            let mut set_mac = heapless::String::<24>::new();
-            // JDY23 AT+MAC prepends 00 to MAC and uses = vs : (?)
-            let _ = ufmt::uwrite!(&mut mac, "+MAC=00{}", device_mac);
-            let _ = ufmt::uwrite!(&mut set_mac, "AT+MAC{}", device_mac);
+            // Changing the MAC on a JDY23 changes the BLE configuration (??)
+            //
+            // Default:
+            //
+            // [+] Device: c37fb688-fcf2-2b81-ec54-8cb6bc85f81e | JDY-23 | -43 dBm
+            //     └─ Service: 0xffe0 (2 characteristics)
+            //        └─ Characteristic: 0xffe1 [Write,Notify]
+            //           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
+            //        └─ Characteristic: 0xffe2 [Write]
+            //
+            // Changed:
+            //
+            // [+] Device: 3214365a-dd00-4c37-0963-a0fc573595d0 | JDY-23-CDAB451B | -41 dBm
+            //     └─ Service: 0x180f  [org.bluetooth.service.battery_service] (1 characteristics)
+            //        └─ Characteristic: 0x2a19 [Read,Notify]
+            //           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
+            //           Type: org.bluetooth.characteristic.battery_level
+            //     └─ Service: 0xffe0 (1 characteristics)
+            //        └─ Characteristic: 0xffe1 [Read,Write,WriteNoResp,Notify]
+            //           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
+
+            // let mut device_mac = heapless::String::<12>::new();
+            // for b in unique_id().iter().take(6) {
+            //     let _ = ufmt::uwrite!(&mut device_mac, "{:02X}", *b);
+            // }
+            //
+            // let mut mac = heapless::String::<24>::new();
+            // let mut set_mac = heapless::String::<24>::new();
+            // // JDY23 AT+MAC prepends 00 to MAC and uses = vs : (?)
+            // let _ = ufmt::uwrite!(&mut mac, "+MAC=00{}", device_mac);
+            // let _ = ufmt::uwrite!(&mut set_mac, "AT+MAC{}", device_mac);
 
             // Force JDY23 baudrate to 115200
-            check_baud(tx, rx).await?;
+            check_baud(tx, rx, pwrc).await?;
 
             // Make sure we are disconnected
-            let _ = send_cmd(tx, rx, b"AT+DISC").await?;
+            let _ = send_cmd(tx, rx, pwrc, b"AT+DISC").await?;
 
             // Get Version
-            let r = send_cmd(tx, rx, b"AT+VER").await?;
+            let r = send_cmd(tx, rx, pwrc, b"AT+VER").await?;
             console_println!("... AT+VER : {}", r.trim_ascii());
 
             // Check config
             let mut update = false;
             for (cmd, val, set) in [
-                ("AT+NAME", name.as_str(), set_name.as_str()),
-                ("AT+MAC", mac.as_str(), set_mac.as_str()),
-                ("AT+ADVIN", "+ADVIN:4", "AT+ADVIN4"),
-                ("AT+STARTEN", "+STARTEN:0", "AT+STARTEN0"),
-                ("AT+HOSTEN", "+HOSTEN:0", "AT+HOSTEN0"),
+                // Command, Expected Value (or None), Reset Value (or None)
+                ("AT+NAME", Some(name.as_str()), Some(set_name.as_str())),
+                ("AT+MAC", None, None),
+                ("AT+ADVIN", Some("+ADVIN:4"), Some("AT+ADVIN4")),
+                ("AT+STARTEN", Some("+STARTEN:0"), Some("AT+STARTEN0")),
+                ("AT+HOSTEN", Some("+HOSTEN:0"), Some("AT+HOSTEN0")),
             ] {
-                let r = send_cmd(tx, rx, cmd.as_bytes()).await?;
+                let r = send_cmd(tx, rx, pwrc, cmd.as_bytes()).await?;
                 console_println!("... {} : {}", cmd, r.trim_ascii());
-                if r.trim_ascii() != val {
-                    // console_println!(">{}< !=  >{}<", r.trim_ascii(), val);
-                    let r = send_cmd(tx, rx, set.as_bytes()).await?;
-                    update = true;
-                    console_println!("+++ {} : {}", set, r.trim_ascii());
+                if let (Some(val), Some(set)) = (val, set) {
+                    if r.trim_ascii() != val {
+                        // console_println!(">{}< !=  >{}<", r.trim_ascii(), val);
+                        let r = send_cmd(tx, rx, pwrc, set.as_bytes()).await?;
+                        update = true;
+                        console_println!("+++ {} : {}", set, r.trim_ascii());
+                    }
                 }
             }
             // If we have updated any value reset device
             if update {
-                let _ = send_cmd(tx, rx, b"AT+RST").await?;
+                let _ = send_cmd(tx, rx, pwrc, b"AT+RST").await?;
                 // Wait for module to reconfigure
                 Timer::after_millis(1000).await;
                 // Reset baudrate after AT+RST
-                check_baud(tx, rx).await?;
+                check_baud(tx, rx, pwrc).await?;
             }
             Ok::<(), Jdy23Error>(())
         }
@@ -366,26 +408,31 @@ mod jdy23 {
     async fn check_baud(
         tx: &mut usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
         rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
+        pwrc: &mut Output<'static>,
     ) -> Result<(), Jdy23Error> {
-        match send_cmd(tx, rx, b"AT+VER").await {
-            Ok(_) => Ok(()),
+        match send_cmd(tx, rx, pwrc, b"AT+BAUD").await {
+            Ok(r) => {
+                console_println!("... AT+BAUD: {}", r.trim_ascii());
+                Ok(())
+            }
             Err(Jdy23Error::Timeout) => {
                 // Wrong baudrate - set port to 9600
-                let mut jdy23_config = usart::Config::default();
-                jdy23_config.baudrate = 9600;
-                tx.set_config(&jdy23_config)
+                let mut usrt_config = usart::Config::default();
+                usrt_config.baudrate = 9600;
+                tx.set_config(&usrt_config)
                     .map_err(|_| Jdy23Error::ConfigError)?;
-                rx.set_config(&jdy23_config)
+                rx.set_config(&usrt_config)
                     .map_err(|_| Jdy23Error::ConfigError)?;
 
                 // Set JDY23 to 115200 (BAUD0)
-                let r = send_cmd(tx, rx, b"AT+BAUD0").await?;
+                let r = send_cmd(tx, rx, pwrc, b"AT+BAUD0").await?;
+                console_println!("... AT+BAUD0 : {}", r.trim_ascii());
 
                 // Reset port to 115200
-                jdy23_config.baudrate = 115200;
-                tx.set_config(&jdy23_config)
+                usrt_config.baudrate = 115200;
+                tx.set_config(&usrt_config)
                     .map_err(|_| Jdy23Error::ConfigError)?;
-                rx.set_config(&jdy23_config)
+                rx.set_config(&usrt_config)
                     .map_err(|_| Jdy23Error::ConfigError)?;
 
                 // Check OK
@@ -404,12 +451,34 @@ mod jdy23 {
         }
     }
 
+    async fn set_baud(
+        tx: &mut usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
+        rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
+        speed: u32,
+    ) -> Result<(), Jdy23Error> {
+        let mut usrt_config = usart::Config::default();
+        usrt_config.baudrate = speed;
+        tx.set_config(&usrt_config)
+            .map_err(|_| Jdy23Error::ConfigError)?;
+        rx.set_config(&usrt_config)
+            .map_err(|_| Jdy23Error::ConfigError)?;
+        Ok(())
+    }
+
     async fn send_cmd(
         tx: &mut usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
         rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
+        pwrc: &mut Output<'static>,
         cmd: &[u8],
     ) -> Result<heapless::String<32>, Jdy23Error> {
         let mut buf = [0_u8; 32];
+
+        // Pull PWRC low to wake up device
+        pwrc.set_low();
+        let _ = Timer::after_millis(10).await;
+        pwrc.set_high();
+
+        // Send serial transaction
         let transaction = async {
             tx.write(cmd).await.map_err(|_| Jdy23Error::UartError)?;
             tx.write(b"\r\n").await.map_err(|_| Jdy23Error::UartError)?;
