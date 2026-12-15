@@ -364,19 +364,15 @@ mod jdy23 {
             // Force JDY23 baudrate to 115200
             check_baud(tx, rx, pwrc).await?;
 
-            // Make sure we are disconnected
-            let _ = send_cmd(tx, rx, pwrc, b"AT+DISC").await?;
-
-            // Get Version
-            let r = send_cmd(tx, rx, pwrc, b"AT+VER").await?;
-            console_println!("... AT+VER : {}", r.trim_ascii());
-
             // Check config
             let mut update = false;
             for (cmd, val, set) in [
                 // Command, Expected Value (or None), Reset Value (or None)
+                ("AT+DISC", None, None),
+                ("AT+VER", None, None),
                 ("AT+NAME", Some(name.as_str()), Some(set_name.as_str())),
                 ("AT+MAC", None, None),
+                ("AT+ENLOG", Some("+ENLOG:0"), Some("AT+ENLOG0")),
                 ("AT+ADVIN", Some("+ADVIN:4"), Some("AT+ADVIN4")),
                 ("AT+STARTEN", Some("+STARTEN:0"), Some("AT+STARTEN0")),
                 ("AT+HOSTEN", Some("+HOSTEN:0"), Some("AT+HOSTEN0")),
