@@ -7,11 +7,12 @@ use ch32_hal::usart;
 use embassy_futures::select::{select, select3, Either, Either3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_time::{with_timeout, Duration, Timer};
+use embassy_time::{with_timeout, Duration, Instant, Timer};
 
-use portable_atomic::{AtomicBool, AtomicU32, Ordering};
+use portable_atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::cli_types::{RxLine, RxReceiverType, TxSink};
+use crate::rtc;
 use crate::serial_console::PORT1;
 use crate::{console_print, console_println};
 
@@ -20,10 +21,13 @@ static CONNECTED: AtomicBool = AtomicBool::new(false);
 static SERIAL_DEBUG: AtomicBool = AtomicBool::new(false);
 static SERIAL_BAUD: AtomicU32 = AtomicU32::new(115200);
 
+static CLI_IDLE: AtomicU64 = AtomicU64::new(0);
+
 const PWRC_DELAY_MS: u64 = 100;
 const SERIAL_TIMEOUT_MS: u64 = 500;
 const DEBOUNCE_MS: u64 = 500;
 const RST_TIMEOUT_MS: u64 = 500;
+const STANDBY_MS: u32 = 10000;
 
 #[derive(ufmt::derive::uDebug)]
 pub enum Jdy23Error {
@@ -61,6 +65,7 @@ pub async fn serial_handler(
         match select(chan.receive(), CONNECTED_SIGNAL.wait()).await {
             Either::First(line) => match line {
                 RxLine::Line(line) => {
+                    CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
                     if !line.is_empty() {
                         let mut it = line.split_ascii_whitespace();
                         match it.next() {
@@ -68,6 +73,7 @@ pub async fn serial_handler(
                                 console_println!("send [AT Command]");
                                 console_println!("status");
                                 console_println!("reset");
+                                console_println!("standby");
                                 console_println!("baud <speed>");
                                 console_println!("debug [on|off]");
                                 console_println!("echo [on|off]");
@@ -102,6 +108,9 @@ pub async fn serial_handler(
                                     Ok(_) => console_println!(">>> CONFIG OK"),
                                     Err(e) => console_println!(">>> CONFIG ERROR: {:#?}", e),
                                 }
+                            }
+                            Some("standby") => {
+                                rtc::standby_for_ms(STANDBY_MS, false, true);
                             }
                             Some("baud") => match it.next() {
                                 Some(speed) => {
@@ -162,6 +171,7 @@ pub async fn serial_handler(
                 }
                 RxLine::Connected => {
                     PORT1.echo.store(true, Ordering::Relaxed);
+                    CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
                     console_println!(r"      _ ______   __   ____  _____ ");
                     console_println!(r"     | |  _ \ \ / /  |___ \|___ / ");
                     console_println!(r"  _  | | | | \ V /____ __) | |_ \ ");
@@ -218,6 +228,12 @@ pub async fn serial_handler(
             }
         }
     }
+}
+
+pub fn idle_ms() -> u64 {
+    Instant::now()
+        .as_millis()
+        .saturating_sub(CLI_IDLE.load(Ordering::Relaxed))
 }
 
 async fn jdy23_config(
@@ -389,7 +405,7 @@ async fn check_cmd(
     }
 }
 
-async fn send_cmd(
+pub async fn send_cmd(
     tx: &mut usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
     rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
     pwrc: &mut Output<'static>,
