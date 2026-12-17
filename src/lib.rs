@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod cli_types;
+pub mod jdy23;
 #[cfg(feature = "panic-uart")]
 pub mod panic_uart;
 pub mod rtc;
