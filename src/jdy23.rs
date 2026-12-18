@@ -9,12 +9,14 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{with_timeout, Duration, Instant, Timer};
 
-use portable_atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use portable_atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::cli_types::{RxLine, RxReceiverType, TxSink};
 use crate::rtc;
 use crate::serial_console::PORT1;
 use crate::{console_print, console_println};
+
+pub static JDY23_ADVIN: AtomicU8 = AtomicU8::new(4); // Default Advertising Interval
 
 static CONNECTED_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static CONNECTED: AtomicBool = AtomicBool::new(false);
@@ -28,6 +30,40 @@ const SERIAL_TIMEOUT_MS: u64 = 500;
 const DEBOUNCE_MS: u64 = 500;
 const RST_TIMEOUT_MS: u64 = 500;
 const STANDBY_MS: u32 = 10000;
+
+// There are two different JDY23 firmware versions - JDY-23-V1.2 (original) and JDY-23-V81-02 (newer
+// - not documented) which behave differently:
+//
+// JDY-23-V1.2:
+// ------------
+//
+// - AT+BAUD changes speed immediately
+// - BLE settings changes need AT+RST
+// - AT command interface doesnt require PWRC for AT+STARTEN0
+// - BLE service (as documented in datasheet)
+//
+// [+] Device: c37fb688-fcf2-2b81-ec54-8cb6bc85f81e | JDY-23 | -43 dBm
+//     └─ Service: 0xffe0 (2 characteristics)
+//        └─ Characteristic: 0xffe1 [Write,Notify]
+//           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
+//        └─ Characteristic: 0xffe2 [Write]
+//
+// JDY-23-V81-02:
+// --------------
+//
+// - AT+BAUD waits for AT+RST
+// - After baud rate changes some commands are dropped once (ok if resend)
+// - Command interface requires PWRC
+// - BLE service (battery_service respinse can be set using AT+BATT)
+//
+// [+] Device: 3214365a-dd00-4c37-0963-a0fc573595d0 | JDY-23-CDAB451B | -41 dBm
+//     └─ Service: 0x180f  [org.bluetooth.service.battery_service] (1 characteristics)
+//        └─ Characteristic: 0x2a19 [Read,Notify]
+//           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
+//           Type: org.bluetooth.characteristic.battery_level
+//     └─ Service: 0xffe0 (1 characteristics)
+//        └─ Characteristic: 0xffe1 [Read,Write,WriteNoResp,Notify]
+//           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
 
 #[derive(ufmt::derive::uDebug)]
 pub enum Jdy23Error {
@@ -256,37 +292,14 @@ async fn jdy23_config(
         let _ = ufmt::uwrite!(&mut name, "+NAME:{}", device_name);
         let _ = ufmt::uwrite!(&mut set_name, "AT+NAME{}", device_name);
 
-        // Changing the MAC on a JDY23 changes the BLE configuration (??)
-        //
-        // Default:
-        //
-        // [+] Device: c37fb688-fcf2-2b81-ec54-8cb6bc85f81e | JDY-23 | -43 dBm
-        //     └─ Service: 0xffe0 (2 characteristics)
-        //        └─ Characteristic: 0xffe1 [Write,Notify]
-        //           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
-        //        └─ Characteristic: 0xffe2 [Write]
-        //
-        // Changed:
-        //
-        // [+] Device: 3214365a-dd00-4c37-0963-a0fc573595d0 | JDY-23-CDAB451B | -41 dBm
-        //     └─ Service: 0x180f  [org.bluetooth.service.battery_service] (1 characteristics)
-        //        └─ Characteristic: 0x2a19 [Read,Notify]
-        //           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
-        //           Type: org.bluetooth.characteristic.battery_level
-        //     └─ Service: 0xffe0 (1 characteristics)
-        //        └─ Characteristic: 0xffe1 [Read,Write,WriteNoResp,Notify]
-        //           Descriptors: 0x2902 [org.bluetooth.descriptor.gatt.client_characteristic_configuration]
-
-        // let mut device_mac = heapless::String::<12>::new();
-        // for b in unique_id().iter().take(6) {
-        //     let _ = ufmt::uwrite!(&mut device_mac, "{:02X}", *b);
-        // }
-        //
-        // let mut mac = heapless::String::<24>::new();
-        // let mut set_mac = heapless::String::<24>::new();
-        // // JDY23 AT+MAC prepends 00 to MAC and uses = vs : (?)
-        // let _ = ufmt::uwrite!(&mut mac, "+MAC=00{}", device_mac);
-        // let _ = ufmt::uwrite!(&mut set_mac, "AT+MAC{}", device_mac);
+        let mut advin = heapless::String::<16>::new();
+        let mut set_advin = heapless::String::<16>::new();
+        let _ = ufmt::uwrite!(&mut advin, "+ADVIN:{}", JDY23_ADVIN.load(Ordering::Relaxed));
+        let _ = ufmt::uwrite!(
+            &mut set_advin,
+            "AT+ADVIN{}",
+            JDY23_ADVIN.load(Ordering::Relaxed)
+        );
 
         // Force JDY23 baudrate to 115200
         reset_baud(tx, rx, pwrc).await?;
@@ -299,7 +312,7 @@ async fn jdy23_config(
             ("AT+NAME", Some((name.as_str(), set_name.as_str()))),
             ("AT+MAC", None),
             ("AT+ENLOG", Some(("+ENLOG:0", "AT+ENLOG0"))),
-            ("AT+ADVIN", Some(("+ADVIN:4", "AT+ADVIN4"))),
+            ("AT+ADVIN", Some((advin.as_str(), set_advin.as_str()))),
             ("AT+STARTEN", Some(("+STARTEN:0", "AT+STARTEN0"))),
             ("AT+HOSTEN", Some(("+HOSTEN:0", "AT+HOSTEN0"))),
         ] {
