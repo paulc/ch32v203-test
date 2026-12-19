@@ -18,13 +18,12 @@ use static_cell::StaticCell;
 use ufmt::uwrite;
 
 use v203::cli_types::RxChannelType;
-use v203::console_println;
 use v203::jdy23::{idle_ms, send_cmd, serial_handler, status_handler, JDY23_ADVIN};
 use v203::rtc;
 use v203::rtc::{reset_cause, ResetCause};
 use v203::serial_console::{serial1_read, serial1_write};
 
-const ADVIN: u8 = 6;
+const ADVIN: u8 = 7;
 
 macro_rules! uart_write {
             ($tx:expr, $($arg:tt)*) => {{
@@ -50,6 +49,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 const VREFINT: u32 = 1200;
 const ADC_COUNT: u32 = 4095;
 const RCC_CFG: ch32_hal::rcc::Config = ch32_hal::rcc::Config::SYSCLK_FREQ_96MHZ_HSI;
+const STANDBY_TIME_MS: u32 = 60000;
 
 #[embassy_executor::main(entry = "qingke_rt::entry")]
 async fn main(spawner: Spawner) -> ! {
@@ -138,7 +138,7 @@ async fn main(spawner: Spawner) -> ! {
     let status = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down);
 
     if woke_from_standby {
-        led.set_high();
+        // led.set_high();
         let mut buf = [0_u8; 64];
         if status.is_high() {
             uart_write!(uart_tx, ">>> CONNECTED\r\n");
@@ -169,9 +169,9 @@ async fn main(spawner: Spawner) -> ! {
         }
         uart_write!(uart_tx, ">>> STANDBY\r\n");
         let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+SLEEP").await;
-        led.set_low();
+        // led.set_low();
         rtc::gpio_all_pulldown(false);
-        rtc::standby_for_ms(30000, false, true);
+        rtc::standby_for_ms(STANDBY_TIME_MS, false, true);
     } else {
         // Scan I2C Bus
         uart_write!(uart_tx, "Scan I2C bus: START\r\n");
@@ -207,14 +207,14 @@ async fn main(spawner: Spawner) -> ! {
         spawner.spawn(serial_handler(rx_receiver, jdy23_tx, jdy23_rx, pwrc).unwrap());
         spawner.spawn(status_handler(status).unwrap());
 
-        let mut ticker = Ticker::every(Duration::from_millis(2000));
+        let mut ticker = Ticker::every(Duration::from_millis(1000));
         loop {
             if idle_ms() > 5000 {
-                console_println!(">>> STANDBY");
-                rtc::standby_for_ms(10000, false, true);
+                v203::console_println!(">>> STANDBY");
+                rtc::standby_for_ms(STANDBY_TIME_MS, false, true);
             } else {
                 led.set_high();
-                Timer::after_millis(200).await;
+                Timer::after_millis(50).await;
                 led.set_low();
                 ticker.next().await;
             }

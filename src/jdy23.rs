@@ -4,7 +4,8 @@ use ch32_hal::mode::Async;
 use ch32_hal::signature::unique_id;
 use ch32_hal::usart;
 
-use embassy_futures::select::{select, select3, Either, Either3};
+use embassy_futures::select::{select, Either};
+use embassy_futures::select::{select3, Either3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{with_timeout, Duration, Instant, Timer};
@@ -99,138 +100,138 @@ pub async fn serial_handler(
 ) {
     loop {
         match select(chan.receive(), CONNECTED_SIGNAL.wait()).await {
-            Either::First(line) => match line {
-                RxLine::Line(line) => {
-                    CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
-                    if !line.is_empty() {
-                        let mut it = line.split_ascii_whitespace();
-                        match it.next() {
-                            Some("help") => {
-                                console_println!("send [AT Command]");
-                                console_println!("status");
-                                console_println!("reset");
-                                console_println!("standby");
-                                console_println!("baud <speed>");
-                                console_println!("debug [on|off]");
-                                console_println!("echo [on|off]");
-                            }
-                            Some("send") => {
-                                match send_cmd(
-                                    &mut tx,
-                                    &mut rx,
-                                    &mut pwrc,
-                                    it.next().unwrap_or("AT+STAT").as_bytes(),
-                                )
-                                .await
-                                {
-                                    Ok(r) => console_println!(">>> {}", r.trim_ascii()),
-                                    Err(e) => console_println!("!!! ERROR: {:#?}", e),
+            Either::First(line) => {
+                CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
+                match line {
+                    RxLine::Line(line) => {
+                        if !line.is_empty() {
+                            let mut it = line.split_ascii_whitespace();
+                            match it.next() {
+                                Some("help") => {
+                                    console_println!("send [AT Command]");
+                                    console_println!("status");
+                                    console_println!("reset");
+                                    console_println!("standby");
+                                    console_println!("baud <speed>");
+                                    console_println!("debug [on|off]");
+                                    console_println!("echo [on|off]");
                                 }
-                            }
-                            Some("status") => {
-                                console_println!(
-                                    ">>> CONNECTED: {}",
-                                    CONNECTED.load(Ordering::Relaxed)
-                                )
-                            }
-                            Some("reset-baud") => {
-                                match reset_baud(&mut tx, &mut rx, &mut pwrc).await {
-                                    Ok(_) => console_println!(">>> OK"),
-                                    Err(e) => console_println!(">>> ERROR: {:#?}", e),
-                                }
-                            }
-                            Some("reset") => {
-                                match jdy23_config(&mut tx, &mut rx, &mut pwrc).await {
-                                    Ok(_) => console_println!(">>> CONFIG OK"),
-                                    Err(e) => console_println!(">>> CONFIG ERROR: {:#?}", e),
-                                }
-                            }
-                            Some("standby") => {
-                                rtc::standby_for_ms(STANDBY_MS, false, true);
-                            }
-                            Some("baud") => match it.next() {
-                                Some(speed) => {
-                                    if let Ok(speed) = speed.parse::<u32>() {
-                                        match set_baud(&mut tx, &mut rx, speed).await {
-                                            Ok(_) => console_println!(">>> OK"),
-                                            Err(e) => console_println!("!!! ERROR: {:#?}", e),
-                                        }
-                                    } else {
-                                        console_println!("!!! ERROR: Invalid speed");
+                                Some("send") => {
+                                    match send_cmd(
+                                        &mut tx,
+                                        &mut rx,
+                                        &mut pwrc,
+                                        it.next().unwrap_or("AT+STAT").as_bytes(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(r) => console_println!(">>> {}", r.trim_ascii()),
+                                        Err(e) => console_println!("!!! ERROR: {:#?}", e),
                                     }
                                 }
-                                None => console_println!(
-                                    ">>> BAUD: {}",
-                                    SERIAL_BAUD.load(Ordering::Relaxed)
-                                ),
-                            },
-                            Some("debug") => match it.next() {
-                                Some("on") => {
-                                    console_println!(">>> DEBUG ON");
-                                    SERIAL_DEBUG.store(true, Ordering::Relaxed);
+                                Some("status") => {
+                                    console_println!(
+                                        ">>> CONNECTED: {}",
+                                        CONNECTED.load(Ordering::Relaxed)
+                                    )
                                 }
-                                Some("off") => {
-                                    console_println!(">>> DEBUG OFF");
-                                    SERIAL_DEBUG.store(false, Ordering::Relaxed);
+                                Some("reset-baud") => {
+                                    match reset_baud(&mut tx, &mut rx, &mut pwrc).await {
+                                        Ok(_) => console_println!(">>> OK"),
+                                        Err(e) => console_println!(">>> ERROR: {:#?}", e),
+                                    }
                                 }
-                                Some(_) | None => match SERIAL_DEBUG.load(Ordering::Relaxed) {
-                                    true => console_println!(">>> DEBUG ON"),
-                                    false => console_println!(">>> DEBUG OFF"),
+                                Some("reset") => {
+                                    match jdy23_config(&mut tx, &mut rx, &mut pwrc).await {
+                                        Ok(_) => console_println!(">>> CONFIG OK"),
+                                        Err(e) => console_println!(">>> CONFIG ERROR: {:#?}", e),
+                                    }
+                                }
+                                Some("standby") => standby(&mut tx, &mut rx, &mut pwrc).await,
+                                Some("baud") => match it.next() {
+                                    Some(speed) => {
+                                        if let Ok(speed) = speed.parse::<u32>() {
+                                            match set_baud(&mut tx, &mut rx, speed).await {
+                                                Ok(_) => console_println!(">>> OK"),
+                                                Err(e) => console_println!("!!! ERROR: {:#?}", e),
+                                            }
+                                        } else {
+                                            console_println!("!!! ERROR: Invalid speed");
+                                        }
+                                    }
+                                    None => console_println!(
+                                        ">>> BAUD: {}",
+                                        SERIAL_BAUD.load(Ordering::Relaxed)
+                                    ),
                                 },
-                            },
-                            Some("echo") => match it.next() {
-                                Some("on") => {
-                                    console_println!("-- ECHO ON");
-                                    PORT1.echo.store(true, Ordering::Relaxed);
-                                }
-                                Some("off") => {
-                                    console_println!("-- ECHO OFF");
-                                    PORT1.echo.store(false, Ordering::Relaxed);
-                                }
-                                Some(_) | None => match PORT1.echo.load(Ordering::Relaxed) {
-                                    true => console_println!(">>> DEBUG ON"),
-                                    false => console_println!(">>> DEBUG OFF"),
+                                Some("debug") => match it.next() {
+                                    Some("on") => {
+                                        console_println!(">>> DEBUG ON");
+                                        SERIAL_DEBUG.store(true, Ordering::Relaxed);
+                                    }
+                                    Some("off") => {
+                                        console_println!(">>> DEBUG OFF");
+                                        SERIAL_DEBUG.store(false, Ordering::Relaxed);
+                                    }
+                                    Some(_) | None => match SERIAL_DEBUG.load(Ordering::Relaxed) {
+                                        true => console_println!(">>> DEBUG ON"),
+                                        false => console_println!(">>> DEBUG OFF"),
+                                    },
                                 },
-                            },
-                            Some(rx) => console_println!("-- ERROR: {}", rx),
-                            None => {}
+                                Some("echo") => match it.next() {
+                                    Some("on") => {
+                                        console_println!("-- ECHO ON");
+                                        PORT1.echo.store(true, Ordering::Relaxed);
+                                    }
+                                    Some("off") => {
+                                        console_println!("-- ECHO OFF");
+                                        PORT1.echo.store(false, Ordering::Relaxed);
+                                    }
+                                    Some(_) | None => match PORT1.echo.load(Ordering::Relaxed) {
+                                        true => console_println!(">>> DEBUG ON"),
+                                        false => console_println!(">>> DEBUG OFF"),
+                                    },
+                                },
+                                Some(rx) => console_println!("-- ERROR: {}", rx),
+                                None => {}
+                            }
+                            if PORT1.echo.load(Ordering::Relaxed) {
+                                console_print!("## ");
+                            }
                         }
+                    }
+                    RxLine::Empty | RxLine::Esc | RxLine::NotAscii => {
                         if PORT1.echo.load(Ordering::Relaxed) {
-                            console_print!("## ");
+                            console_print!("\r\n## ");
                         }
                     }
-                }
-                RxLine::Empty | RxLine::Esc | RxLine::NotAscii => {
-                    if PORT1.echo.load(Ordering::Relaxed) {
-                        console_print!("\r\n## ");
-                    }
-                }
-                RxLine::Connected => {
-                    PORT1.echo.store(true, Ordering::Relaxed);
-                    CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
-                    console_println!(r"      _ ______   __   ____  _____ ");
-                    console_println!(r"     | |  _ \ \ / /  |___ \|___ / ");
-                    console_println!(r"  _  | | | | \ V /____ __) | |_ \ ");
-                    console_println!(r" | |_| | |_| || |_____/ __/ ___) |");
-                    console_println!(r"  \___/|____/ |_|    |_____|____/ ");
-                    console_println!(r"                                  ");
-                    // Pull PWRC low to wake up device
-                    pwrc.set_low();
-                    let _ = Timer::after_millis(PWRC_DELAY_MS).await;
-                    pwrc.set_high();
-                    for _ in 0..3 {
-                        let _ = set_baud(&mut tx, &mut rx, 115200).await;
-                        if let Err(e) = jdy23_config(&mut tx, &mut rx, &mut pwrc).await {
-                            console_println!("!!! ERROR: {:#?}", e);
-                            Timer::after_millis(500).await;
-                        } else {
-                            break;
+                    RxLine::Connected => {
+                        PORT1.echo.store(true, Ordering::Relaxed);
+                        CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
+                        console_println!(r"      _ ______   __   ____  _____ ");
+                        console_println!(r"     | |  _ \ \ / /  |___ \|___ / ");
+                        console_println!(r"  _  | | | | \ V /____ __) | |_ \ ");
+                        console_println!(r" | |_| | |_| || |_____/ __/ ___) |");
+                        console_println!(r"  \___/|____/ |_|    |_____|____/ ");
+                        console_println!(r"                                  ");
+                        // Pull PWRC low to wake up device
+                        pwrc.set_low();
+                        let _ = Timer::after_millis(PWRC_DELAY_MS).await;
+                        pwrc.set_high();
+                        for _ in 0..3 {
+                            let _ = set_baud(&mut tx, &mut rx, 115200).await;
+                            if let Err(e) = jdy23_config(&mut tx, &mut rx, &mut pwrc).await {
+                                console_println!("!!! ERROR: {:#?}", e);
+                                Timer::after_millis(500).await;
+                            } else {
+                                break;
+                            }
                         }
+                        console_println!("----- COMMAND MODE ------");
                     }
-                    console_println!("----- COMMAND MODE ------");
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Either::Second(_) => {
                 // Transparent Mode
                 console_println!("----- TRANSPARENT MODE ------");
@@ -264,6 +265,17 @@ pub async fn serial_handler(
             }
         }
     }
+}
+
+async fn standby(
+    tx: &mut usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
+    rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
+    pwrc: &mut Output<'static>,
+) {
+    console_println!(">>> STANDBY");
+    let _ = send_cmd(tx, rx, pwrc, b"AT+SLEEP").await;
+    Timer::after_millis(200).await;
+    rtc::standby_for_ms(STANDBY_MS, false, true);
 }
 
 pub fn idle_ms() -> u64 {
