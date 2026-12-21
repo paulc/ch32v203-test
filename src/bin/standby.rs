@@ -10,17 +10,7 @@ use embassy_executor::Spawner;
 use embassy_time::Timer;
 
 use v203::rtc;
-
-use ufmt::uwrite;
-
-macro_rules! uart_write {
-    ($tx:expr, $($arg:tt)*) => {{
-        let mut buf = heapless::String::<128>::new();
-        let _ = uwrite!(buf, $($arg)*);
-        let _ = $tx.write(buf.as_bytes()).await;
-        let _ = $tx.flush().await;
-    }};
-}
+use v203::uart_write;
 
 bind_interrupts!(struct Irqs {
     USART1 => ch32_hal::usart::InterruptHandler<ch32_hal::peripherals::USART1>;

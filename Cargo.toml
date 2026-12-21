@@ -68,6 +68,8 @@ static_cell = "2.1.1"
 critical-section = "1.2.0"
 rand = { version = "0.10.4", default-features = false }
 time = { version = "0.3.55", default-features = false }
+embassy-embedded-hal = "0.6.0"
+embedded-hal-bus = "0.3.0"
 
 [profile.release]
 opt-level = "z"        # try "s" too — sometimes wins

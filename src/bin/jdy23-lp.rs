@@ -23,16 +23,9 @@ use v203::rtc;
 use v203::rtc::{reset_cause, ResetCause};
 use v203::serial_console::{serial1_read, serial1_write};
 
-const ADVIN: u8 = 7;
+use v203::uart_write;
 
-macro_rules! uart_write {
-            ($tx:expr, $($arg:tt)*) => {{
-                let mut buf = heapless::String::<64>::new();
-                let _ = uwrite!(buf, $($arg)*);
-                let _ = $tx.write(buf.as_bytes()).await;
-                let _ = $tx.flush().await;
-            }};
-}
+const ADVIN: u8 = 7;
 
 static RX_CHANNEL: StaticCell<RxChannelType> = StaticCell::new();
 bind_interrupts!(struct Irqs {
@@ -142,6 +135,7 @@ async fn main(spawner: Spawner) -> ! {
         let mut buf = [0_u8; 64];
         if status.is_high() {
             uart_write!(uart_tx, ">>> CONNECTED\r\n");
+
             match jdy23_rx.read_until_idle(&mut buf).await {
                 Ok(n) => uart_write!(
                     uart_tx,
@@ -150,9 +144,27 @@ async fn main(spawner: Spawner) -> ! {
                 ),
                 Err(_) => uart_write!(uart_tx, ">> READ ERROR"),
             }
+
+            uart_write!(jdy23_tx, "DATA\x00\x01DATADATA");
+
+            match jdy23_rx.read_until_idle(&mut buf).await {
+                Ok(n) => uart_write!(
+                    uart_tx,
+                    ">> RX: {}",
+                    core::str::from_utf8(&buf[..n]).unwrap_or("<UTF8 Error>")
+                ),
+                Err(_) => uart_write!(uart_tx, ">> READ ERROR"),
+            }
+
+            let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+DISC").await;
+            /*
+            while status.is_high() {
+                Timer::after_millis(100).await;
+                let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+DISC").await;
+            }
             let mut counter = 0_u32;
             while status.is_high() {
-                if counter > 5 {
+                if counter > 2 {
                     let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+DISC").await;
                 } else {
                     uart_write!(jdy23_tx, ">> COUNT: {}\r\n", counter);
@@ -160,6 +172,7 @@ async fn main(spawner: Spawner) -> ! {
                 counter += 1;
                 let _ = Timer::after_millis(1000).await;
             }
+            */
         } else {
             uart_write!(uart_tx, ">>> TIMER WAKE\r\n");
             match send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+STAT").await {
@@ -173,20 +186,6 @@ async fn main(spawner: Spawner) -> ! {
         rtc::gpio_all_pulldown(false);
         rtc::standby_for_ms(STANDBY_TIME_MS, false, true);
     } else {
-        // Scan I2C Bus
-        uart_write!(uart_tx, "Scan I2C bus: START\r\n");
-        for addr in 1..=127 {
-            let mut buf = [0u8; 1];
-            if i2c.blocking_read(addr, &mut buf).is_ok() {
-                uart_write!(
-                    uart_tx,
-                    ">> Found I2C device at address: 0x{:02x}\r\n",
-                    addr
-                );
-            }
-        }
-        uart_write!(uart_tx, "Scan I2C bus: DONE\r\n");
-
         // Set ADVIN
         JDY23_ADVIN.store(ADVIN, Ordering::Relaxed);
 
