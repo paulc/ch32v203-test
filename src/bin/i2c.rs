@@ -11,12 +11,12 @@ use ch32_hal::usart::{Config as UartConfig, Uart};
 
 use core::cell::RefCell;
 use critical_section::Mutex;
-
 use embedded_hal::delay::DelayNs;
 use embedded_hal_bus::i2c::CriticalSectionDevice;
 
 use v203::aht20::Aht20Blocking;
 use v203::bmp280::Bmp280Blocking;
+use v203::delay::Delay;
 use v203::rtc;
 use v203::uart_write_blocking as uart_write;
 use v203::FP3;
@@ -34,22 +34,6 @@ bind_interrupts!(struct Irqs {
 const VREFINT: u32 = 1200;
 const ADC_COUNT: u32 = 4095;
 const RCC_CFG: rcc::Config = rcc::Config::SYSCLK_FREQ_96MHZ_HSI;
-
-static DELAY: Mutex<RefCell<Option<ch32_hal::delay::Delay>>> = Mutex::new(RefCell::new(None));
-
-pub struct Delay;
-
-impl DelayNs for Delay {
-    fn delay_ns(&mut self, ns: u32) {
-        critical_section::with(|cs| {
-            DELAY
-                .borrow(cs)
-                .borrow_mut()
-                .as_mut()
-                .and_then(|d| Some(d.delay_ns(ns)));
-        });
-    }
-}
 
 #[qingke_rt::entry]
 fn main() -> ! {
@@ -83,10 +67,7 @@ fn main() -> ! {
         }
     };
 
-    // Create shared delay
-    critical_section::with(|cs| {
-        DELAY.borrow(cs).replace(Some(ch32_hal::delay::Delay));
-    });
+    Delay::init(ch32_hal::delay::Delay);
 
     // LED
     let mut _led = Output::new(p.PA15, Level::Low, Default::default());

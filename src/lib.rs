@@ -3,6 +3,7 @@
 pub mod aht20;
 pub mod bmp280;
 pub mod cli_types;
+pub mod delay;
 pub mod jdy23;
 #[cfg(feature = "panic-uart")]
 pub mod panic_uart;
