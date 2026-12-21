@@ -98,7 +98,7 @@ fn main() -> ! {
     // I2C
     let scl = p.PB6;
     let sda = p.PB7;
-    let mut i2c = I2c::new_blocking(p.I2C1, scl, sda, Hertz::hz(100_000), Default::default());
+    let mut i2c = I2c::new_blocking(p.I2C1, scl, sda, Hertz::hz(400_000), Default::default());
 
     // Scan I2C Bus
     scan_i2c(&mut i2c, &mut uart_tx);

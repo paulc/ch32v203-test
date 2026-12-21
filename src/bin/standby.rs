@@ -5,30 +5,31 @@ use ch32_hal::adc::{Adc, Pga, SampleTime, Temperature, VrefInt};
 use ch32_hal::bind_interrupts;
 use ch32_hal::gpio::{Level, Output};
 use ch32_hal::usart;
+use embedded_hal::delay::DelayNs;
 
-use embassy_executor::Spawner;
-use embassy_time::Timer;
-
+use v203::delay::Delay;
 use v203::rtc;
-use v203::uart_write;
+use v203::uart_write_blocking as uart_write;
 
 bind_interrupts!(struct Irqs {
     USART1 => ch32_hal::usart::InterruptHandler<ch32_hal::peripherals::USART1>;
 });
 
-const RCC_CFG: ch32_hal::rcc::Config = ch32_hal::rcc::Config::SYSCLK_FREQ_96MHZ_HSI;
-
-#[embassy_executor::main(entry = "qingke_rt::entry")]
-async fn main(_spawner: Spawner) -> ! {
+#[qingke_rt::entry]
+fn main() -> ! {
     let reset = rtc::reset_cause(); // first thing, before init/await
     let woke_from_standby = reset.cause == rtc::ResetCause::StandbyWake;
 
+    let rcc_config = ch32_hal::rcc::Config::default(); // 8Mhz HSI
+
     let config = ch32_hal::Config {
-        rcc: RCC_CFG,
+        rcc: rcc_config,
         ..Default::default()
     };
     let p = ch32_hal::init(config);
     let rtc_init = rtc::rtc_init().is_ok();
+
+    Delay::init(ch32_hal::delay::Delay);
 
     let uart_tx = p.PA9;
     let uart_rx = p.PA10;
@@ -40,29 +41,14 @@ async fn main(_spawner: Spawner) -> ! {
 
     let mut led = Output::new(led_pin, Level::Low, Default::default());
 
-    if !woke_from_standby {
-        Timer::after_millis(500).await;
-        for _ in 0..10 {
-            led.toggle();
-            Timer::after_millis(50).await;
-        }
-    }
-
     let uart_config = usart::Config::default(); // 115200,N,8,1
-    let (mut uart_tx, _uart_rx) = match usart::Uart::new(
-        p.USART1,
-        uart_rx,
-        uart_tx,
-        Irqs,
-        p.DMA1_CH4,
-        p.DMA1_CH5,
-        uart_config,
-    ) {
-        Ok(uart) => uart.split(),
-        Err(_) => {
-            panic!("UART_TX");
-        }
-    };
+    let (mut uart_tx, _uart_rx) =
+        match usart::Uart::new_blocking(p.USART1, uart_rx, uart_tx, uart_config) {
+            Ok(uart) => uart.split(),
+            Err(_) => {
+                panic!("UART_TX");
+            }
+        };
 
     if !woke_from_standby {
         // Clear BKP regs
@@ -103,6 +89,12 @@ async fn main(_spawner: Spawner) -> ! {
         temp
     );
 
+    if reset.cause == rtc::ResetCause::Nrst {
+        // NRST - wait for SDI
+        uart_write!(uart_tx, " -> NRST\r\n");
+        Delay.delay_ms(1000);
+    }
+
     let mut bkp = rtc::bkp_read_buf();
     uart_write!(uart_tx, " -> BKP: {:?}\r\n", bkp);
 
@@ -112,14 +104,12 @@ async fn main(_spawner: Spawner) -> ! {
 
     rtc::bkp_write(1, counter.wrapping_add(1));
 
-    loop {
-        led.set_high();
-        rtc::stop_for_ms(100, RCC_CFG).unwrap();
-        led.set_low();
+    led.set_high();
+    Delay.delay_ms(100);
+    led.set_low();
 
-        // Standby
-        rtc::standby_for_ms(10000, false, false);
-    }
+    // Standby
+    rtc::standby_for_ms(10000, false, false);
 }
 
 #[panic_handler]
