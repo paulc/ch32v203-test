@@ -12,7 +12,7 @@
 //! Usage:
 //!     const RCC_CFG: ch32_hal::rcc::Config = ch32_hal::rcc::Config::SYSCLK_FREQ_96MHZ_HSI;
 //!     let p = ch32_hal::init(ch32_hal::Config { rcc: RCC_CFG, ..Default::default() });
-//!     rtc::gpio_all_pulldown(false);       // before creating pin drivers
+//!     rtc::gpio_all_pulldown(false,[0,0,0,0]); // before creating pin drivers
 //!     let reset = rtc::reset_cause();      // first thing in main
 //!     let from_standby = reset.cause == rtc::ResetCause::StandbyWake;
 //!     rtc::rtc_init().unwrap();
@@ -62,6 +62,8 @@ const RTC_TICK_HZ: u32 = 1_000; // 1 ms tick -> PRL = 39
 
 /// Put every GPIO into pull-down input mode (CNF=10, MODE=00, ODR=0).
 ///
+/// `pull_up`: per-port masks [A, B, C, D] of pins to pull up instead of down.
+///
 /// After reset all pins are floating inputs, including the pads not bonded
 /// out on LQFP32 (PB2/BOOT1, PB9-PB15, PC13-PC15); floating inputs drew
 /// ~400 uA extra in STOP. WCH's examples call GPIO_ALL_IPD() for this, and the
@@ -73,7 +75,7 @@ const RTC_TICK_HZ: u32 = 1_000; // 1 ms tick -> PRL = 39
 /// `disable_swd = true` also frees PA13/PA14 (AFIO SW_CFG = 0b100) so they get
 /// pulled down too. The WCH-Link can then only attach while NRST is held,
 /// so leave it false while developing.
-pub fn gpio_all_pulldown(disable_swd: bool) {
+pub fn gpio_all_pulldown(disable_swd: bool, pull_up: [u16; 4]) {
     use pac::gpio::regs::{Cfghr, Cfglr, Outdr};
 
     pac::RCC.apb2pcenr().modify(|w| {
@@ -83,8 +85,9 @@ pub fn gpio_all_pulldown(disable_swd: bool) {
         w.set_iopcen(true);
         w.set_iopden(true);
     });
-    for gpio in [pac::GPIOA, pac::GPIOB, pac::GPIOC, pac::GPIOD] {
-        gpio.outdr().write_value(Outdr(0)); // ODR = 0 selects pull-down
+    let ports = [pac::GPIOA, pac::GPIOB, pac::GPIOC, pac::GPIOD];
+    for (gpio, up) in ports.into_iter().zip(pull_up) {
+        gpio.outdr().write_value(Outdr(up as u32)); // 1 = pull-up, 0 = pull-down
         gpio.cfglr().write_value(Cfglr(0x8888_8888));
         gpio.cfghr().write_value(Cfghr(0x8888_8888));
     }

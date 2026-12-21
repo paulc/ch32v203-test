@@ -43,7 +43,7 @@ fn main() -> ! {
     let rtc_init = rtc::rtc_init().is_ok();
     let panic = rtc::bkp_read(PANIC_BKP) == PANIC_FLAG;
 
-    rtc::gpio_all_pulldown(false);
+    rtc::gpio_all_pulldown(false, [0, 0, 0, 0]);
 
     // UART
     let uart_tx = p.PA9;

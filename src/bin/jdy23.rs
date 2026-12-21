@@ -52,9 +52,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut config = ch32_hal::Config::default();
     config.rcc = ch32_hal::rcc::Config::SYSCLK_FREQ_144MHZ_HSI;
     let p = ch32_hal::init(config);
-
-    let mut wdg = IndependentWatchdog::new(p.IWDG, 5_000_000); // 5s
-    wdg.unleash();
+    let rtc_ok = v203::rtc::rtc_init().is_ok();
 
     let uart_tx = p.PA9;
     let uart_rx = p.PA10;
@@ -84,7 +82,11 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(serial1_read(uart_rx, rx_sender).unwrap());
     spawner.spawn(serial1_write(uart_tx).unwrap());
 
-    console_println!(">>> INIT: {}", reset.cause.as_str());
+    console_println!(
+        ">>> INIT: cause={} rtc_init={}",
+        reset.cause.as_str(),
+        rtc_ok
+    );
 
     if reset.cause == ResetCause::PowerOn {
         // Allow JDY-23 module to initialise
@@ -124,7 +126,6 @@ async fn main(spawner: Spawner) -> ! {
     let mut led = Output::new(p.PA15, Level::Low, Default::default());
     let mut ticker = Ticker::every(Duration::from_millis(2000));
     loop {
-        wdg.pet();
         led.set_high();
         Timer::after_millis(200).await;
         led.set_low();

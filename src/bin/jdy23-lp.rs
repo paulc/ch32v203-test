@@ -5,8 +5,6 @@ use ch32_hal::adc::{Adc, Pga, SampleTime, Temperature, VrefInt};
 use ch32_hal::bind_interrupts;
 use ch32_hal::exti::ExtiInput;
 use ch32_hal::gpio::{Level, Output, Pull, Speed};
-use ch32_hal::i2c::I2c;
-use ch32_hal::time::Hertz;
 use ch32_hal::usart;
 
 use embassy_executor::Spawner;
@@ -15,7 +13,6 @@ use embassy_time::{Duration, Ticker, Timer};
 
 use portable_atomic::Ordering;
 use static_cell::StaticCell;
-use ufmt::uwrite;
 
 use v203::cli_types::RxChannelType;
 use v203::jdy23::{idle_ms, send_cmd, serial_handler, status_handler, JDY23_ADVIN};
@@ -42,7 +39,10 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 const VREFINT: u32 = 1200;
 const ADC_COUNT: u32 = 4095;
 const RCC_CFG: ch32_hal::rcc::Config = ch32_hal::rcc::Config::SYSCLK_FREQ_96MHZ_HSI;
-const STANDBY_TIME_MS: u32 = 60000;
+const STANDBY_TIME_MS: u32 = 10000;
+
+// PA1 = PWRC, PA2 = JDY-23 RXD: both idle high
+const PULL_UP: [u16; 4] = [(1 << 1) | (1 << 2), 0, 0, 0];
 
 #[embassy_executor::main(entry = "qingke_rt::entry")]
 async fn main(spawner: Spawner) -> ! {
@@ -56,8 +56,7 @@ async fn main(spawner: Spawner) -> ! {
     let p = ch32_hal::init(config);
     let rtc_init = rtc::rtc_init().is_ok();
 
-    rtc::gpio_all_pulldown(false);
-    let mut adc = Adc::new(p.ADC1, Default::default());
+    rtc::gpio_all_pulldown(false, PULL_UP);
 
     // Control uart
     let uart_tx = p.PA9;
@@ -77,6 +76,7 @@ async fn main(spawner: Spawner) -> ! {
         }
     };
 
+    let mut adc = Adc::new(p.ADC1, Default::default());
     let mut adc_pin = p.PA7;
     let vref = adc.convert(&mut VrefInt, SampleTime::CYCLES71_5, Pga::X1);
     let vdda_mv = (ADC_COUNT * VREFINT) / vref as u32;
@@ -103,9 +103,11 @@ async fn main(spawner: Spawner) -> ! {
         temp
     );
 
-    let scl = p.PB6;
-    let sda = p.PB7;
-    let mut i2c = I2c::new_blocking(p.I2C1, scl, sda, Hertz::hz(100_000), Default::default());
+    if reset.cause == rtc::ResetCause::Nrst {
+        // NRST - wait for SDI
+        uart_write!(uart_tx, " -> NRST\r\n");
+        Timer::after_millis(1000).await;
+    }
 
     // JDY23 uart
     let jdy23_tx = p.PA2;
@@ -131,7 +133,7 @@ async fn main(spawner: Spawner) -> ! {
     let status = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down);
 
     if woke_from_standby {
-        // led.set_high();
+        led.set_high();
         let mut buf = [0_u8; 64];
         if status.is_high() {
             uart_write!(uart_tx, ">>> CONNECTED\r\n");
@@ -145,7 +147,7 @@ async fn main(spawner: Spawner) -> ! {
                 Err(_) => uart_write!(uart_tx, ">> READ ERROR"),
             }
 
-            uart_write!(jdy23_tx, "DATA\x00\x01DATADATA");
+            uart_write!(jdy23_tx, "DATA\x00\x01DATA");
 
             match jdy23_rx.read_until_idle(&mut buf).await {
                 Ok(n) => uart_write!(
@@ -157,22 +159,6 @@ async fn main(spawner: Spawner) -> ! {
             }
 
             let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+DISC").await;
-            /*
-            while status.is_high() {
-                Timer::after_millis(100).await;
-                let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+DISC").await;
-            }
-            let mut counter = 0_u32;
-            while status.is_high() {
-                if counter > 2 {
-                    let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+DISC").await;
-                } else {
-                    uart_write!(jdy23_tx, ">> COUNT: {}\r\n", counter);
-                }
-                counter += 1;
-                let _ = Timer::after_millis(1000).await;
-            }
-            */
         } else {
             uart_write!(uart_tx, ">>> TIMER WAKE\r\n");
             match send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+STAT").await {
@@ -182,8 +168,7 @@ async fn main(spawner: Spawner) -> ! {
         }
         uart_write!(uart_tx, ">>> STANDBY\r\n");
         let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+SLEEP").await;
-        // led.set_low();
-        rtc::gpio_all_pulldown(false);
+        led.set_low();
         rtc::standby_for_ms(STANDBY_TIME_MS, false, true);
     } else {
         // Set ADVIN
@@ -206,10 +191,11 @@ async fn main(spawner: Spawner) -> ! {
         spawner.spawn(serial_handler(rx_receiver, jdy23_tx, jdy23_rx, pwrc).unwrap());
         spawner.spawn(status_handler(status).unwrap());
 
-        let mut ticker = Ticker::every(Duration::from_millis(1000));
+        let mut ticker = Ticker::every(Duration::from_millis(500));
         loop {
             if idle_ms() > 5000 {
                 v203::console_println!(">>> STANDBY");
+                Timer::after_millis(50).await;
                 rtc::standby_for_ms(STANDBY_TIME_MS, false, true);
             } else {
                 led.set_high();

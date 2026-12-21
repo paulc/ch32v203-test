@@ -51,7 +51,7 @@ async fn main(_spawner: Spawner) -> ! {
     let p = ch32_hal::init(config);
     let rtc_init = rtc::rtc_init().is_ok();
 
-    rtc::gpio_all_pulldown(false);
+    rtc::gpio_all_pulldown(false, [0, 0, 0, 0]);
 
     // UART
     let uart_tx = p.PA9;

@@ -36,7 +36,7 @@ fn main() -> ! {
     let led_pin = p.PA15;
     let mut adc_pin = p.PA7;
 
-    rtc::gpio_all_pulldown(false);
+    rtc::gpio_all_pulldown(false, [0, 0, 0, 0]);
     // let _ = Input::new(uart_tx.reborrow(), Pull::Up);
 
     let mut led = Output::new(led_pin, Level::Low, Default::default());

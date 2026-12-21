@@ -66,7 +66,7 @@ async fn main(spawner: Spawner) -> ! {
     let p = ch32_hal::init(config);
 
     // Pull down all GPIOs to reduce sleep current
-    rtc::gpio_all_pulldown(false);
+    rtc::gpio_all_pulldown(false, [0, 0, 0, 0]);
 
     // Try to recover clock
     if let Ok(ts) = bkp::load_bkp_time() {

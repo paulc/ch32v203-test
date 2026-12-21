@@ -18,10 +18,10 @@ use crate::serial_console::PORT1;
 use crate::{console_print, console_println};
 
 pub static JDY23_ADVIN: AtomicU8 = AtomicU8::new(4); // Default Advertising Interval
+pub static SERIAL_DEBUG: AtomicBool = AtomicBool::new(false);
 
 static CONNECTED_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static CONNECTED: AtomicBool = AtomicBool::new(false);
-static SERIAL_DEBUG: AtomicBool = AtomicBool::new(false);
 static SERIAL_BAUD: AtomicU32 = AtomicU32::new(115200);
 
 static CLI_IDLE: AtomicU64 = AtomicU64::new(0);
@@ -377,7 +377,7 @@ async fn reset_baud(
 ) -> Result<(), Jdy23Error> {
     match retry_cmd(tx, rx, pwrc, b"AT+BAUD", b"+BAUD:0").await {
         Ok(()) => Ok(()),
-        Err(Jdy23Error::Timeout) => {
+        Err(Jdy23Error::Timeout | Jdy23Error::UartError) => {
             // Wrong baudrate - set port to 9600
             set_baud(tx, rx, 9600).await?;
             retry_cmd(tx, rx, pwrc, b"AT+BAUD0", b"+OK").await?;
@@ -396,8 +396,8 @@ async fn reset_baud(
     }
 }
 
-/// Module can ranbomly drop commands after baud rate change
-async fn retry_cmd(
+/// Module can randomly drop commands after sleep or baud rate change
+pub async fn retry_cmd(
     tx: &mut usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
     rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
     pwrc: &mut Output<'static>,
@@ -406,7 +406,9 @@ async fn retry_cmd(
 ) -> Result<(), Jdy23Error> {
     match check_cmd(tx, rx, pwrc, cmd, expected).await {
         Ok(()) => Ok(()),
-        Err(Jdy23Error::Timeout) => check_cmd(tx, rx, pwrc, cmd, expected).await,
+        Err(Jdy23Error::Timeout | Jdy23Error::UartError) => {
+            check_cmd(tx, rx, pwrc, cmd, expected).await
+        }
         Err(e) => Err(e),
     }
 }
