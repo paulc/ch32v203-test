@@ -42,8 +42,9 @@ const PANIC_BKP: usize = 1;
 const PANIC_FLAG: u16 = 0xabcd;
 const CLI_IDLE_MS: u64 = 5000;
 const ADVIN: u8 = 7;
-const STANDBY_TIME_MS: u32 = 300000;
+const STANDBY_TIME_MS: u32 = 60000;
 const JDY23_TIMEOUT_MS: u64 = 500;
+const JDY23_COMMAND_TIMEOUT_MS: u64 = 2000;
 
 // gpio_all_pulldown: PA1 = PWRC, PA2 = JDY-23 RXD: both idle high
 const GPIO_PULL_UP: [u16; 4] = [(1 << 1) | (1 << 2), 0, 0, 0];
@@ -130,7 +131,7 @@ async fn main(spawner: Spawner) -> ! {
 
     let mut pwrc = Output::new(p.PA1, Level::High, Speed::Low);
     let mut _led = Output::new(p.PA15, Level::Low, Default::default());
-    let status = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down);
+    let mut status = ExtiInput::new(p.PA0, p.EXTI0, Pull::Down);
 
     // I2C
     let scl = p.PB6;
@@ -159,7 +160,7 @@ async fn main(spawner: Spawner) -> ! {
                     }
                 },
                 with_timeout(
-                    Duration::from_millis(2000),
+                    Duration::from_millis(JDY23_COMMAND_TIMEOUT_MS),
                     jdy23_rx.read_until_idle(&mut buf),
                 ),
             )
@@ -221,7 +222,11 @@ async fn main(spawner: Spawner) -> ! {
             }
         }
         uart_write!(uart_tx, ">>> STANDBY\r\n");
-        let _ = send_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+SLEEP").await;
+        let _ = retry_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+SLEEP", b"+OK").await;
+        // Wait for status to drop
+        let _disconnected = with_timeout(Duration::from_millis(500), status.wait_for_low())
+            .await
+            .is_ok();
     } else {
         // Cold start
 
