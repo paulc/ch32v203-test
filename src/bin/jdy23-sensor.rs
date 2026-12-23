@@ -217,7 +217,7 @@ async fn main(spawner: Spawner) -> ! {
                 (_, _, Err(TimeoutError)) => uart_write!(uart_tx, "!!! TIMEOUT\r\n"),
             }
 
-            if let Some(response) = match with_timeout(
+            if let Some(ack) = match with_timeout(
                 Duration::from_millis(JDY23_TIMEOUT_MS),
                 jdy23_rx.read_until_idle(&mut buf_c),
             )
@@ -228,7 +228,7 @@ async fn main(spawner: Spawner) -> ! {
                     .ok(),
                 _ => None,
             } {
-                uart_write!(uart_tx, ">>> RESPONSE: {}\r\n", response);
+                uart_write!(uart_tx, ">>> ACK: {}\r\n", ack);
             }
 
             // Disconnect
@@ -253,6 +253,7 @@ async fn main(spawner: Spawner) -> ! {
                 }
             }
         }
+
         uart_write!(uart_tx, ">>> STANDBY\r\n");
         let _ = retry_cmd(&mut jdy23_tx, &mut jdy23_rx, &mut pwrc, b"AT+SLEEP", b"+OK").await;
         // Wait for status to drop
