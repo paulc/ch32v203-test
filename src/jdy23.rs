@@ -21,6 +21,7 @@ pub static JDY23_ADVIN: AtomicU8 = AtomicU8::new(4); // Default Advertising Inte
 pub static SERIAL_DEBUG: AtomicBool = AtomicBool::new(false);
 pub static CLI_LOCK: AtomicBool = AtomicBool::new(false);
 pub static CONFIG_DONE: AtomicBool = AtomicBool::new(false);
+pub static ALLOW_CONNECTION: AtomicBool = AtomicBool::new(false);
 
 static CONNECTED_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static CONNECTED: AtomicBool = AtomicBool::new(false);
@@ -117,6 +118,7 @@ pub async fn serial_handler(
                                     console_println!("baud <speed>");
                                     console_println!("debug [on|off]");
                                     console_println!("lock [on|off]");
+                                    console_println!("allow [on|off]");
                                     console_println!("echo [on|off]");
                                 }
                                 Some("send") => {
@@ -167,48 +169,14 @@ pub async fn serial_handler(
                                         SERIAL_BAUD.load(Ordering::Relaxed)
                                     ),
                                 },
-                                Some("debug") => match it.next() {
-                                    Some("on") => {
-                                        console_println!(">>> DEBUG ON");
-                                        SERIAL_DEBUG.store(true, Ordering::Relaxed);
-                                    }
-                                    Some("off") => {
-                                        console_println!(">>> DEBUG OFF");
-                                        SERIAL_DEBUG.store(false, Ordering::Relaxed);
-                                    }
-                                    Some(_) | None => match SERIAL_DEBUG.load(Ordering::Relaxed) {
-                                        true => console_println!(">>> DEBUG ON"),
-                                        false => console_println!(">>> DEBUG OFF"),
-                                    },
-                                },
-                                Some("lock") => match it.next() {
-                                    Some("on") => {
-                                        console_println!(">>> LOCK ON");
-                                        CLI_LOCK.store(true, Ordering::Relaxed);
-                                    }
-                                    Some("off") => {
-                                        console_println!(">>> LOCK OFF");
-                                        CLI_LOCK.store(false, Ordering::Relaxed);
-                                    }
-                                    Some(_) | None => match CLI_LOCK.load(Ordering::Relaxed) {
-                                        true => console_println!(">>> LOCK ON"),
-                                        false => console_println!(">>> LOCK OFF"),
-                                    },
-                                },
-                                Some("echo") => match it.next() {
-                                    Some("on") => {
-                                        console_println!("-- ECHO ON");
-                                        PORT1.echo.store(true, Ordering::Relaxed);
-                                    }
-                                    Some("off") => {
-                                        console_println!("-- ECHO OFF");
-                                        PORT1.echo.store(false, Ordering::Relaxed);
-                                    }
-                                    Some(_) | None => match PORT1.echo.load(Ordering::Relaxed) {
-                                        true => console_println!(">>> DEBUG ON"),
-                                        false => console_println!(">>> DEBUG OFF"),
-                                    },
-                                },
+                                Some("debug") => {
+                                    bool_option(it.next(), &SERIAL_DEBUG, "SERIAL_DEBUG")
+                                }
+                                Some("lock") => bool_option(it.next(), &CLI_LOCK, "CLI_LOCK"),
+                                Some("allow") => {
+                                    bool_option(it.next(), &ALLOW_CONNECTION, "ALLOW_CONNECTION")
+                                }
+                                Some("echo") => bool_option(it.next(), &PORT1.echo, "ECHO"),
                                 Some(rx) => console_println!("-- ERROR: {}", rx),
                                 None => {}
                             }
@@ -252,36 +220,63 @@ pub async fn serial_handler(
             }
             Either::Second(_) => {
                 // Transparent Mode
-                console_println!("----- TRANSPARENT MODE ------");
-                let mut buf = [0_u8; 64];
-                while CONNECTED.load(Ordering::Relaxed) {
-                    match select3(
-                        rx.read_until_idle(&mut buf),
-                        chan.receive(),
-                        Timer::after_millis(500),
-                    )
-                    .await
-                    {
-                        Either3::First(Ok(n)) => {
-                            if &buf[..n] == b"+DISCONNECT\r\n" {
-                                break;
+                if ALLOW_CONNECTION.load(Ordering::Relaxed) {
+                    console_println!("----- TRANSPARENT MODE ------");
+                    let mut buf = [0_u8; 64];
+                    while CONNECTED.load(Ordering::Relaxed) {
+                        match select3(
+                            rx.read_until_idle(&mut buf),
+                            chan.receive(),
+                            Timer::after_millis(500),
+                        )
+                        .await
+                        {
+                            Either3::First(Ok(n)) => {
+                                if &buf[..n] == b"+DISCONNECT\r\n" {
+                                    break;
+                                }
+                                let _ = TxSink(&PORT1.tx).push(&buf[..n]);
                             }
-                            let _ = TxSink(&PORT1.tx).push(&buf[..n]);
-                        }
-                        Either3::First(Err(_)) => {}
-                        Either3::Second(RxLine::Line(line)) => {
-                            let _ = tx.write(line.as_bytes()).await;
-                            let _ = tx.write(b"\r\n").await;
-                        }
-                        Either3::Second(_) => {}
-                        Either3::Third(_) => {
-                            // Timeout to force CONNECTED check
+                            Either3::First(Err(_)) => {}
+                            Either3::Second(RxLine::Line(line)) => {
+                                let _ = tx.write(line.as_bytes()).await;
+                                let _ = tx.write(b"\r\n").await;
+                            }
+                            Either3::Second(_) => {}
+                            Either3::Third(_) => {
+                                // Timeout to force CONNECTED check
+                            }
                         }
                     }
+                    console_println!("----- COMMAND MODE ------");
+                } else {
+                    // Force disconnect
+                    console_println!(">>> CONNECTION DISABLED");
+                    let _ = retry_cmd(&mut tx, &mut rx, &mut pwrc, b"AT+DISC", b"+OK").await;
+                    // Wait for status to drop
+                    while CONNECTED.load(Ordering::Relaxed) {
+                        Timer::after_millis(5).await;
+                    }
                 }
-                console_println!("----- COMMAND MODE ------");
             }
         }
+    }
+}
+
+fn bool_option<'a>(switch: Option<&'a str>, flag: &'static AtomicBool, name: &'static str) {
+    match switch {
+        Some("on") => {
+            console_println!(">>> {} ON", name);
+            flag.store(true, Ordering::Relaxed);
+        }
+        Some("off") => {
+            console_println!(">>> {} OFF", name);
+            flag.store(false, Ordering::Relaxed);
+        }
+        Some(_) | None => match flag.load(Ordering::Relaxed) {
+            true => console_println!(">>> {} ON", name),
+            false => console_println!(">>> {} OFF", name),
+        },
     }
 }
 
