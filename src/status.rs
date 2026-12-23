@@ -3,7 +3,8 @@ use ch32_hal::adc::{Adc, AdcChannel, Pga, SampleTime, Temperature, VrefInt};
 const VREFINT: u32 = 1200;
 const ADC_COUNT: u32 = 4095;
 
-#[derive(Clone, serde::Serialize, ufmt::derive::uDebug)]
+#[derive(Clone, ufmt::derive::uDebug)]
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
 pub struct BoardStatus {
     vdda_mv: u32,
     vbat_mv: u32,

@@ -3,7 +3,8 @@ use embedded_hal::i2c::I2c as I2cBlocking;
 use embedded_hal_async::delay::DelayNs as DelayNsAsync;
 use embedded_hal_async::i2c::I2c as I2cAsync;
 
-#[derive(serde::Serialize, Debug, ufmt::derive::uDebug)]
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
+#[derive(Debug, ufmt::derive::uDebug)]
 pub enum Aht20Error {
     I2cError,
     CrcError,
@@ -17,7 +18,8 @@ pub enum Aht20Error {
 const BUSY: u8 = 1 << 7;
 const CALIBRATED: u8 = 1 << 3;
 
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "json", derive(serde::Serialize))]
 pub struct Aht20Reading {
     pub temp: f32,
     pub rh: f32,
