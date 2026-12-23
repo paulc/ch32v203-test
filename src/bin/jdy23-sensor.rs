@@ -26,6 +26,7 @@ use v203::bmp280::{Bmp280Async, Bmp280Reading};
 use v203::cli_types::RxChannelType;
 use v203::jdy23::{
     idle_ms, retry_cmd, send_cmd, serial_handler, status_handler, CLI_LOCK, JDY23_ADVIN,
+    STANDBY_SIGNAL,
 };
 use v203::rtc;
 use v203::rtc::{reset_cause, ResetCause};
@@ -43,7 +44,7 @@ const PANIC_BKP: usize = 1;
 const PANIC_FLAG: u16 = 0xabcd;
 const CLI_IDLE_MS: u64 = 5000;
 const ADVIN: u8 = 7;
-const STANDBY_TIME_MS: u32 = 60000;
+const STANDBY_TIME_MS: u32 = 30000;
 const JDY23_TIMEOUT_MS: u64 = 500;
 const JDY23_COMMAND_TIMEOUT_MS: u64 = 2000;
 
@@ -305,5 +306,9 @@ async fn main(spawner: Spawner) -> ! {
 
     // Clear panic flag
     rtc::bkp_write(PANIC_BKP, 0);
+    // Sends AT+SLEEP before standby
+    STANDBY_SIGNAL.signal(STANDBY_TIME_MS);
+    // Force standby in case signal doesnt work
+    Timer::after_millis(500).await;
     rtc::standby_for_ms(STANDBY_TIME_MS, false, true);
 }

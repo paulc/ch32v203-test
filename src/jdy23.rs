@@ -4,7 +4,6 @@ use ch32_hal::mode::Async;
 use ch32_hal::signature::unique_id;
 use ch32_hal::usart;
 
-use embassy_futures::select::{select, Either};
 use embassy_futures::select::{select3, Either3};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
@@ -22,7 +21,7 @@ pub static SERIAL_DEBUG: AtomicBool = AtomicBool::new(false);
 pub static CLI_LOCK: AtomicBool = AtomicBool::new(false);
 pub static CONFIG_DONE: AtomicBool = AtomicBool::new(false);
 pub static ALLOW_CONNECTION: AtomicBool = AtomicBool::new(false);
-
+pub static STANDBY_SIGNAL: Signal<CriticalSectionRawMutex, u32> = Signal::new();
 static CONNECTED_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 static SERIAL_BAUD: AtomicU32 = AtomicU32::new(115200);
@@ -102,8 +101,14 @@ pub async fn serial_handler(
     mut pwrc: Output<'static>,
 ) {
     loop {
-        match select(chan.receive(), CONNECTED_SIGNAL.wait()).await {
-            Either::First(line) => {
+        match select3(
+            chan.receive(),
+            CONNECTED_SIGNAL.wait(),
+            STANDBY_SIGNAL.wait(),
+        )
+        .await
+        {
+            Either3::First(line) => {
                 CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
                 match line {
                     RxLine::Line(line) => {
@@ -152,7 +157,7 @@ pub async fn serial_handler(
                                         Err(e) => console_println!(">>> CONFIG ERROR: {:#?}", e),
                                     }
                                 }
-                                Some("standby") => standby(&mut tx, &mut rx, &mut pwrc).await,
+                                Some("standby") => STANDBY_SIGNAL.signal(STANDBY_MS),
                                 Some("baud") => match it.next() {
                                     Some(speed) => {
                                         if let Ok(speed) = speed.parse::<u32>() {
@@ -218,7 +223,7 @@ pub async fn serial_handler(
                     _ => {}
                 }
             }
-            Either::Second(_) => {
+            Either3::Second(_) => {
                 // Transparent Mode
                 if ALLOW_CONNECTION.load(Ordering::Relaxed) {
                     console_println!("----- TRANSPARENT MODE ------");
@@ -259,6 +264,7 @@ pub async fn serial_handler(
                     }
                 }
             }
+            Either3::Third(t) => standby(&mut tx, &mut rx, &mut pwrc, t).await,
         }
     }
 }
@@ -284,11 +290,12 @@ async fn standby(
     tx: &mut usart::UartTx<'static, ch32_hal::peripherals::USART2, Async>,
     rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
     pwrc: &mut Output<'static>,
+    standby_ms: u32,
 ) {
     console_println!(">>> STANDBY");
-    let _ = send_cmd(tx, rx, pwrc, b"AT+SLEEP").await;
+    let _ = retry_cmd(tx, rx, pwrc, b"AT+SLEEP", b"+OK").await;
     Timer::after_millis(200).await;
-    rtc::standby_for_ms(STANDBY_MS, false, true);
+    rtc::standby_for_ms(standby_ms, false, true);
 }
 
 pub fn idle_ms() -> u64 {
