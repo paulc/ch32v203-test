@@ -3,7 +3,7 @@ use ch32_hal::adc::{Adc, AdcChannel, Pga, SampleTime, Temperature, VrefInt};
 const VREFINT: u32 = 1200;
 const ADC_COUNT: u32 = 4095;
 
-#[derive(ufmt::derive::uDebug)]
+#[derive(Clone, serde::Serialize, ufmt::derive::uDebug)]
 pub struct BoardStatus {
     vdda_mv: u32,
     vbat_mv: u32,

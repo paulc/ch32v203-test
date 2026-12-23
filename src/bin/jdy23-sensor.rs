@@ -21,16 +21,17 @@ use embassy_time::{with_timeout, Duration, Ticker, TimeoutError, Timer};
 use portable_atomic::Ordering;
 use static_cell::StaticCell;
 
-use v203::aht20::Aht20Async;
-use v203::bmp280::Bmp280Async;
+use v203::aht20::{Aht20Async, Aht20Reading};
+use v203::bmp280::{Bmp280Async, Bmp280Reading};
 use v203::cli_types::RxChannelType;
-use v203::jdy23::{idle_ms, retry_cmd, send_cmd, serial_handler, status_handler, JDY23_ADVIN};
+use v203::jdy23::{
+    idle_ms, retry_cmd, send_cmd, serial_handler, status_handler, CLI_LOCK, JDY23_ADVIN,
+};
 use v203::rtc;
 use v203::rtc::{reset_cause, ResetCause};
 use v203::serial_console::{serial1_read, serial1_write};
-use v203::status::board_status;
+use v203::status::{board_status, BoardStatus};
 use v203::uart_write;
-use v203::FP3;
 
 static RX_CHANNEL: StaticCell<RxChannelType> = StaticCell::new();
 bind_interrupts!(struct Irqs {
@@ -48,6 +49,13 @@ const JDY23_COMMAND_TIMEOUT_MS: u64 = 2000;
 
 // gpio_all_pulldown: PA1 = PWRC, PA2 = JDY-23 RXD: both idle high
 const GPIO_PULL_UP: [u16; 4] = [(1 << 1) | (1 << 2), 0, 0, 0];
+
+#[derive(Clone, serde::Serialize)]
+struct Response {
+    status: BoardStatus,
+    aht20: Option<Aht20Reading>,
+    bmp280: Option<Bmp280Reading>,
+}
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
@@ -98,11 +106,9 @@ async fn main(spawner: Spawner) -> ! {
         rtc_init,
         panic,
     );
-    uart_write!(
-        uart_tx,
-        ">>> BOARD STATUS: {:?}\r\n",
-        board_status(&mut adc, &mut adc_pin)
-    );
+
+    let board_status = board_status(&mut adc, &mut adc_pin);
+    uart_write!(uart_tx, ">>> BOARD STATUS: {:?}\r\n", board_status);
 
     if reset.cause == rtc::ResetCause::Nrst {
         // NRST - wait for SDI
@@ -146,7 +152,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut bmp280 = Bmp280Async::new(bmp280_device, embassy_time::Delay, 0x77);
 
     if woke_from_standby && !panic {
-        let mut buf = [0_u8; 64];
+        let mut buf_c = [0_u8; 16];
 
         if status.is_high() {
             uart_write!(uart_tx, ">>> CONNECTED\r\n");
@@ -161,24 +167,49 @@ async fn main(spawner: Spawner) -> ! {
                 },
                 with_timeout(
                     Duration::from_millis(JDY23_COMMAND_TIMEOUT_MS),
-                    jdy23_rx.read_until_idle(&mut buf),
+                    jdy23_rx.read_until_idle(&mut buf_c),
                 ),
             )
             .await
             {
-                (Err(e), _, _) => uart_write!(uart_tx, "!!! AHT20 ERROR: {:?}\r\n", e),
-                (_, Err(e), _) => uart_write!(uart_tx, "!!! BMP280 ERROR: {:?}\r\n", e),
-                (Ok(a), Ok(b), Ok(Ok(n))) => {
-                    match core::str::from_utf8(&buf[..n]).and_then(|r| Ok(r.trim_ascii())) {
-                        Ok("DATA") => uart_write!(
-                            jdy23_tx,
-                            "DATA: {} {} {} {}\r\n",
-                            FP3(a.temp),
-                            FP3(a.rh),
-                            FP3(b.temp),
-                            FP3(b.pressure)
-                        ),
-                        _ => uart_write!(jdy23_tx, "ERROR\r\n"),
+                (aht20, bmp280, Ok(Ok(n))) => {
+                    let response = Response {
+                        status: board_status,
+                        aht20: aht20.ok(),
+                        bmp280: bmp280.ok(),
+                    };
+                    let mut buf_r = [0_u8; 256];
+                    let ser = serde_json_core::to_slice(&response, &mut buf_r);
+
+                    match core::str::from_utf8(&buf_c[..n]).and_then(|r| Ok(r.trim_ascii())) {
+                        Ok("DATA") => {
+                            if let Ok(len) = ser {
+                                match match jdy23_tx.write(&buf_r[..len]).await {
+                                    Ok(_) => jdy23_tx.write(b"\r\n").await,
+                                    Err(e) => Err(e),
+                                } {
+                                    Ok(_) => {
+                                        let _ = uart_tx.write(b">>> SENT: ").await;
+                                        let _ = uart_tx.write(&buf_r[..len]).await;
+                                        let _ = uart_tx.write(b"\r\n").await;
+                                        let _ = uart_tx.flush().await;
+                                    }
+                                    Err(_) => uart_write!(uart_tx, "!!! WriteError"),
+                                }
+                            } else {
+                                let _ = jdy23_tx
+                                    .write(b"{ \"error\": \"SerialisationError\" }\r\n")
+                                    .await;
+                            }
+                        }
+                        Ok(cmd) => {
+                            let _ = jdy23_tx.write(b"{ \"error\": \"InvalidCmd\" }\r\n").await;
+                            uart_write!(uart_tx, "!!! Invalid Cmd: {}", cmd);
+                        }
+                        _ => {
+                            let _ = jdy23_tx.write(b"{ \"error\": \"InvalidUtf8\" }\r\n").await;
+                            uart_write!(uart_tx, "!!! Invalid UTF8");
+                        }
                     }
                 }
                 (_, _, Ok(Err(_e))) => uart_write!(uart_tx, "!!! RX ERROR\r\n"),
@@ -187,11 +218,11 @@ async fn main(spawner: Spawner) -> ! {
 
             if let Some(response) = match with_timeout(
                 Duration::from_millis(JDY23_TIMEOUT_MS),
-                jdy23_rx.read_until_idle(&mut buf),
+                jdy23_rx.read_until_idle(&mut buf_c),
             )
             .await
             {
-                Ok(Ok(n)) => core::str::from_utf8(&buf[..n])
+                Ok(Ok(n)) => core::str::from_utf8(&buf_c[..n])
                     .and_then(|r| Ok(r.trim_ascii()))
                     .ok(),
                 _ => None,
@@ -261,10 +292,10 @@ async fn main(spawner: Spawner) -> ! {
         spawner.spawn(serial_handler(rx_receiver, jdy23_tx, jdy23_rx, pwrc).unwrap());
         spawner.spawn(status_handler(status).unwrap());
 
-        // Wait for 5 secs for CLI input
+        // Wait for timeout from CLI input
         let mut ticker = Ticker::every(Duration::from_millis(1000));
         loop {
-            if idle_ms() > CLI_IDLE_MS {
+            if !CLI_LOCK.load(Ordering::Relaxed) && idle_ms() > CLI_IDLE_MS {
                 break;
             } else {
                 ticker.next().await;

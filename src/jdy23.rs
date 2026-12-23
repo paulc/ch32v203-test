@@ -19,6 +19,8 @@ use crate::{console_print, console_println};
 
 pub static JDY23_ADVIN: AtomicU8 = AtomicU8::new(4); // Default Advertising Interval
 pub static SERIAL_DEBUG: AtomicBool = AtomicBool::new(false);
+pub static CLI_LOCK: AtomicBool = AtomicBool::new(false);
+pub static CONFIG_DONE: AtomicBool = AtomicBool::new(false);
 
 static CONNECTED_SIGNAL: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 static CONNECTED: AtomicBool = AtomicBool::new(false);
@@ -114,6 +116,7 @@ pub async fn serial_handler(
                                     console_println!("standby");
                                     console_println!("baud <speed>");
                                     console_println!("debug [on|off]");
+                                    console_println!("lock [on|off]");
                                     console_println!("echo [on|off]");
                                 }
                                 Some("send") => {
@@ -178,6 +181,20 @@ pub async fn serial_handler(
                                         false => console_println!(">>> DEBUG OFF"),
                                     },
                                 },
+                                Some("lock") => match it.next() {
+                                    Some("on") => {
+                                        console_println!(">>> LOCK ON");
+                                        CLI_LOCK.store(true, Ordering::Relaxed);
+                                    }
+                                    Some("off") => {
+                                        console_println!(">>> LOCK OFF");
+                                        CLI_LOCK.store(false, Ordering::Relaxed);
+                                    }
+                                    Some(_) | None => match CLI_LOCK.load(Ordering::Relaxed) {
+                                        true => console_println!(">>> LOCK ON"),
+                                        false => console_println!(">>> LOCK OFF"),
+                                    },
+                                },
                                 Some("echo") => match it.next() {
                                     Some("on") => {
                                         console_println!("-- ECHO ON");
@@ -207,7 +224,6 @@ pub async fn serial_handler(
                     }
                     RxLine::Connected => {
                         PORT1.echo.store(true, Ordering::Relaxed);
-                        CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
                         console_println!(r"      _ ______   __   ____  _____ ");
                         console_println!(r"     | |  _ \ \ / /  |___ \|___ / ");
                         console_println!(r"  _  | | | | \ V /____ __) | |_ \ ");
@@ -227,6 +243,8 @@ pub async fn serial_handler(
                                 break;
                             }
                         }
+                        // Reset idel timer
+                        CLI_IDLE.store(Instant::now().as_millis(), Ordering::Relaxed);
                         console_println!("----- COMMAND MODE ------");
                     }
                     _ => {}
@@ -279,9 +297,14 @@ async fn standby(
 }
 
 pub fn idle_ms() -> u64 {
-    Instant::now()
-        .as_millis()
-        .saturating_sub(CLI_IDLE.load(Ordering::Relaxed))
+    // Wait until config done to count idle time
+    if CONFIG_DONE.load(Ordering::Relaxed) {
+        Instant::now()
+            .as_millis()
+            .saturating_sub(CLI_IDLE.load(Ordering::Relaxed))
+    } else {
+        0
+    }
 }
 
 async fn jdy23_config(
@@ -289,67 +312,66 @@ async fn jdy23_config(
     rx: &mut usart::UartRx<'static, ch32_hal::peripherals::USART2, Async>,
     pwrc: &mut Output<'static>,
 ) -> Result<(), Jdy23Error> {
-    async {
-        console_println!("----- JDY23 CONFIG ------");
+    CONFIG_DONE.store(false, Ordering::Relaxed);
+    console_println!("----- JDY23 CONFIG ------");
 
-        // Generate device name and mac from UID
-        let mut device_name = heapless::String::<16>::new();
-        let _ = ufmt::uwrite!(&mut device_name, "JDY23-");
-        for b in unique_id().iter().take(4) {
-            let _ = ufmt::uwrite!(&mut device_name, "{:02X}", *b);
-        }
+    // Generate device name and mac from UID
+    let mut device_name = heapless::String::<16>::new();
+    let _ = ufmt::uwrite!(&mut device_name, "JDY23-");
+    for b in unique_id().iter().take(4) {
+        let _ = ufmt::uwrite!(&mut device_name, "{:02X}", *b);
+    }
 
-        let mut name = heapless::String::<24>::new();
-        let mut set_name = heapless::String::<24>::new();
-        let _ = ufmt::uwrite!(&mut name, "+NAME:{}", device_name);
-        let _ = ufmt::uwrite!(&mut set_name, "AT+NAME{}", device_name);
+    let mut name = heapless::String::<24>::new();
+    let mut set_name = heapless::String::<24>::new();
+    let _ = ufmt::uwrite!(&mut name, "+NAME:{}", device_name);
+    let _ = ufmt::uwrite!(&mut set_name, "AT+NAME{}", device_name);
 
-        let mut advin = heapless::String::<16>::new();
-        let mut set_advin = heapless::String::<16>::new();
-        let _ = ufmt::uwrite!(&mut advin, "+ADVIN:{}", JDY23_ADVIN.load(Ordering::Relaxed));
-        let _ = ufmt::uwrite!(
-            &mut set_advin,
-            "AT+ADVIN{}",
-            JDY23_ADVIN.load(Ordering::Relaxed)
-        );
+    let mut advin = heapless::String::<16>::new();
+    let mut set_advin = heapless::String::<16>::new();
+    let _ = ufmt::uwrite!(&mut advin, "+ADVIN:{}", JDY23_ADVIN.load(Ordering::Relaxed));
+    let _ = ufmt::uwrite!(
+        &mut set_advin,
+        "AT+ADVIN{}",
+        JDY23_ADVIN.load(Ordering::Relaxed)
+    );
 
-        // Force JDY23 baudrate to 115200
-        reset_baud(tx, rx, pwrc).await?;
+    // Force JDY23 baudrate to 115200
+    reset_baud(tx, rx, pwrc).await?;
 
-        // Check config
-        let mut update = false;
-        for (cmd, check) in [
-            ("AT+DISC", None),
-            ("AT+VER", None),
-            ("AT+NAME", Some((name.as_str(), set_name.as_str()))),
-            ("AT+MAC", None),
-            ("AT+ENLOG", Some(("+ENLOG:0", "AT+ENLOG0"))),
-            ("AT+ADVIN", Some((advin.as_str(), set_advin.as_str()))),
-            ("AT+STARTEN", Some(("+STARTEN:0", "AT+STARTEN0"))),
-            ("AT+HOSTEN", Some(("+HOSTEN:0", "AT+HOSTEN0"))),
-        ] {
-            let r = send_cmd(tx, rx, pwrc, cmd.as_bytes()).await?;
-            console_println!("... {} : {}", cmd, r.trim_ascii());
-            if let Some((val, cmd)) = check {
-                if r.trim_ascii() != val {
-                    // console_println!(">{}< !=  >{}<", r.trim_ascii(), val);
-                    let r = send_cmd(tx, rx, pwrc, cmd.as_bytes()).await?;
-                    update = true;
-                    console_println!("+++ {} : {}", cmd, r.trim_ascii());
-                }
+    // Check config
+    let mut update = false;
+    for (cmd, check) in [
+        ("AT+DISC", None),
+        ("AT+VER", None),
+        ("AT+NAME", Some((name.as_str(), set_name.as_str()))),
+        ("AT+MAC", None),
+        ("AT+ENLOG", Some(("+ENLOG:0", "AT+ENLOG0"))),
+        ("AT+ADVIN", Some((advin.as_str(), set_advin.as_str()))),
+        ("AT+STARTEN", Some(("+STARTEN:0", "AT+STARTEN0"))),
+        ("AT+HOSTEN", Some(("+HOSTEN:0", "AT+HOSTEN0"))),
+    ] {
+        let r = send_cmd(tx, rx, pwrc, cmd.as_bytes()).await?;
+        console_println!("... {} : {}", cmd, r.trim_ascii());
+        if let Some((val, cmd)) = check {
+            if r.trim_ascii() != val {
+                // console_println!(">{}< !=  >{}<", r.trim_ascii(), val);
+                let r = send_cmd(tx, rx, pwrc, cmd.as_bytes()).await?;
+                update = true;
+                console_println!("+++ {} : {}", cmd, r.trim_ascii());
             }
         }
-        // If we have updated any value reset device
-        if update {
-            let _ = send_cmd(tx, rx, pwrc, b"AT+RST").await?;
-            // Wait for module to reconfigure
-            Timer::after_millis(RST_TIMEOUT_MS).await; // Wait for module to reconfigure
-                                                       // Reset baudrate after AT+RST
-            reset_baud(tx, rx, pwrc).await?;
-        }
-        Ok::<(), Jdy23Error>(())
     }
-    .await
+    // If we have updated any value reset device
+    if update {
+        let _ = send_cmd(tx, rx, pwrc, b"AT+RST").await?;
+        // Wait for module to reconfigure
+        Timer::after_millis(RST_TIMEOUT_MS).await; // Wait for module to reconfigure
+                                                   // Reset baudrate after AT+RST
+        reset_baud(tx, rx, pwrc).await?;
+    }
+    CONFIG_DONE.store(true, Ordering::Relaxed);
+    Ok::<(), Jdy23Error>(())
 }
 
 /// Set local baud

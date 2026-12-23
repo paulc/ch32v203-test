@@ -17,7 +17,7 @@ const BMP280_ID: u8 = 0x58;
 // Data register value after reset, and for a skipped channel
 const NO_DATA: u32 = 0x80000;
 
-#[derive(ufmt::derive::uDebug)]
+#[derive(serde::Serialize, Debug, ufmt::derive::uDebug)]
 pub enum Bmp280Error {
     I2cError,
     NoCalibrationData,
@@ -64,7 +64,7 @@ pub enum Standby {
     T4000 = 0b111,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct Bmp280Reading {
     pub temp: f32,
     pub pressure: f32,

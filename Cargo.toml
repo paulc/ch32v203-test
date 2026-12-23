@@ -70,6 +70,8 @@ rand = { version = "0.10.4", default-features = false }
 time = { version = "0.3.55", default-features = false }
 embassy-embedded-hal = "0.6.0"
 embedded-hal-bus = "0.3.0"
+serde-json-core = "0.7.0"
+serde = { version = "1.0.230", default-features = false, features = ["derive"] }
 
 [profile.release]
 opt-level = "z"        # try "s" too — sometimes wins
